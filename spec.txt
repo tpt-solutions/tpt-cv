@@ -1,0 +1,43 @@
+Design Document 1: tpt-cv
+A Pure Rust, Modular, Zero-Copy Computer Vision Framework
+Project: tpt-cv (Open Source)
+License: Dual MIT / Apache-2.0 (Strictly enforced, zero GPL/LGPL dependencies)
+Status: Design Phase 1.0
+Target Ecosystem: General Rust (WebAssembly, Edge/Embedded, Desktop, GPU)
+1. Executive Summary
+The Computer Vision (CV) industry is entirely bottlenecked by OpenCV. While OpenCV is a marvel of historical engineering, it is a 3-million-line C++ monolith. Integrating it requires navigating CMake hell, system-level dependency conflicts, and a sprawling, inconsistent API. Furthermore, deploying OpenCV to the web (WASM) or bare-metal edge devices is practically impossible due to its massive binary footprint and reliance on OS-level threading.
+tpt-cv is a ground-up, pure Rust rewrite of core computer vision paradigms. It abandons the monolithic approach in favor of a modular, zero-copy, pipeline-based architecture. It provides the Rust ecosystem with a permissively licensed, memory-safe, and universally deployable alternative to OpenCV, enabling everything from browser-based image processing to high-speed industrial machine vision.
+2. Core Design Principles
+100% Pure Rust & no_std Capable: Zero C/C++ FFI. The core image processing math will run on bare-metal microcontrollers and WebAssembly without an OS.
+Zero-Copy & Data-Oriented: Images are represented as contiguous, cache-friendly slices of memory. Operations are designed to process data in-place or via streaming iterators to eliminate memory allocation and copying overhead.
+Modular over Monolithic: Developers only compile what they need. If you only need edge detection, you don't compile the 3D reconstruction or machine learning modules.
+SIMD & GPU Accelerated: Core convolutions, matrix math, and color space conversions utilize Rust’s portable-simd for CPU vectorization, with heavy batch-processing routed to the spark/GPU engine.
+Strict MIT/Apache-2.0: We will write clean-room implementations of standard algorithms (referencing academic papers) to ensure no GPL-tainted code enters the ecosystem.
+3. Architecture Overview
+
+tpt-cv/
+├── tpt-cv-core       # Zero-copy image buffers, color spaces, pixel math (no_std)
+├── tpt-cv-filter     # Convolutions, blurs, edge detection, morphological ops
+├── tpt-cv-feature    # Keypoint detection (ORB, FAST), descriptors, matching
+├── tpt-cv-geo        # Camera calibration, homography, epipolar geometry
+└── tpt-cv-dnn        # Lightweight ONNX inference bridge (integrates with `spark`)
+
+4. Module Breakdown
+tpt-cv-core: The foundation. Defines the Image<T> struct (supporting 8-bit, 16-bit, 32-bit float, and multi-channel). Implements zero-copy color space conversions (RGB, BGR, HSV, YUV, Grayscale) and basic pixel-wise arithmetic.
+tpt-cv-filter: The workhorse. Separable 2D convolutions, Gaussian/Sobel/Scharr filters, Canny edge detection, and morphological operations (dilate, erode, open, close). Highly optimized using SIMD.
+tpt-cv-feature: Classical computer vision. FAST/AGILE corner detection, ORB/BRIEF feature descriptors, and brute-force/FLANN feature matching for image stitching and object tracking.
+tpt-cv-geo: The bridge to 3D. Pinhole camera models, lens distortion correction, perspective transforms, and fundamental matrix estimation.
+tpt-cv-dnn: A pure Rust ONNX runtime wrapper that feeds extracted image tensors directly into the spark/gpu inference engine for modern deep learning tasks (object detection, segmentation).
+5. Flagship MVPs
+MVP 1: The Web-Native Real-Time Document & Barcode Scanner
+Target Audience: Web developers, SaaS companies, mobile app builders.
+Objective: A browser-based (WASM) camera feed that detects document edges in real-time, applies a perspective warp to flatten it, and decodes 1D/2D barcodes.
+Why this proves the library: It demands ultra-low latency and zero-copy memory management to run smoothly in a browser without garbage collection pauses. It proves WASM compilation and the effectiveness of tpt-cv-filter and tpt-cv-geo.
+MVP 2: High-Throughput Edge Defect Inspector
+Target Audience: Manufacturing, robotics, quality assurance.
+Objective: A desktop/edge application that ingests a stream of high-res images from an industrial camera, applies morphological operations to detect micro-scratches or missing components, and logs the defects.
+Why this proves the library: It demands massive throughput and SIMD acceleration. It proves the pipeline architecture can handle continuous, high-resolution data streams without dropping frames, replacing expensive proprietary machine vision software (like Cognex or Halcon).
+6. Development Roadmap
+Phase 1 (Months 1-3): tpt-cv-core and tpt-cv-filter. Milestone: Release the Web-Native Document Scanner (WASM).
+Phase 2 (Months 4-6): tpt-cv-feature and tpt-cv-geo. Milestone: Release the Edge Defect Inspector.
+Phase 3 (Months 7-12): tpt-cv-dnn integration with spark. Milestone: Full ONNX inference pipeline, achieving parity with basic OpenCV Python workflows.

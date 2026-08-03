@@ -1,0 +1,41 @@
+# Build artifacts
+/target
+**/target
+
+# Rust
+*.pdb
+*.rlib
+*.orig
+*.bak
+**/*.rs.bk
+
+# WASM build output
+/demos/*/pkg/
+/demos/*/dist/
+*.wasm
+!fixtures/**/*.wasm
+
+# Node (demo harnesses)
+node_modules/
+npm-debug.log*
+
+# Editor / IDE
+.vscode/
+.idea/
+*.iml
+*.swp
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Environment
+.env
+.env.local
+
+# Claude
+.claude/
+
+# Demo output (defect-inspector logs, etc.)
+/demos/*/output/
+*.log
