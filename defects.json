@@ -1,0 +1,27 @@
+{
+  "summary": {
+    "total_detections": 17,
+    "achieved_fps": 215.22,
+    "dropped_frames": 0
+  },
+  "detections": [
+
+    {"frame": 3, "timestamp_ms": 15, "x": 120, "y": 123, "w": 161, "h": 40, "classification": "scratch", "confidence": 0.900},
+    {"frame": 5, "timestamp_ms": 24, "x": 245, "y": 175, "w": 26, "h": 22, "classification": "missing_component", "confidence": 0.850},
+    {"frame": 10, "timestamp_ms": 48, "x": 120, "y": 130, "w": 161, "h": 40, "classification": "scratch", "confidence": 0.900},
+    {"frame": 12, "timestamp_ms": 58, "x": 252, "y": 168, "w": 26, "h": 22, "classification": "missing_component", "confidence": 0.850},
+    {"frame": 17, "timestamp_ms": 81, "x": 120, "y": 137, "w": 161, "h": 40, "classification": "scratch", "confidence": 0.900},
+    {"frame": 19, "timestamp_ms": 90, "x": 259, "y": 161, "w": 26, "h": 22, "classification": "missing_component", "confidence": 0.850},
+    {"frame": 24, "timestamp_ms": 114, "x": 120, "y": 144, "w": 161, "h": 40, "classification": "scratch", "confidence": 0.900},
+    {"frame": 26, "timestamp_ms": 123, "x": 266, "y": 154, "w": 26, "h": 22, "classification": "missing_component", "confidence": 0.850},
+    {"frame": 31, "timestamp_ms": 147, "x": 120, "y": 151, "w": 161, "h": 40, "classification": "scratch", "confidence": 0.900},
+    {"frame": 33, "timestamp_ms": 156, "x": 273, "y": 147, "w": 26, "h": 22, "classification": "missing_component", "confidence": 0.850},
+    {"frame": 38, "timestamp_ms": 179, "x": 120, "y": 158, "w": 161, "h": 40, "classification": "scratch", "confidence": 0.900},
+    {"frame": 40, "timestamp_ms": 188, "x": 280, "y": 140, "w": 26, "h": 22, "classification": "missing_component", "confidence": 0.850},
+    {"frame": 45, "timestamp_ms": 211, "x": 120, "y": 165, "w": 161, "h": 40, "classification": "scratch", "confidence": 0.900},
+    {"frame": 47, "timestamp_ms": 220, "x": 287, "y": 133, "w": 26, "h": 22, "classification": "missing_component", "confidence": 0.850},
+    {"frame": 52, "timestamp_ms": 243, "x": 120, "y": 172, "w": 161, "h": 40, "classification": "scratch", "confidence": 0.900},
+    {"frame": 54, "timestamp_ms": 251, "x": 294, "y": 126, "w": 26, "h": 22, "classification": "missing_component", "confidence": 0.850},
+    {"frame": 59, "timestamp_ms": 274, "x": 120, "y": 179, "w": 161, "h": 40, "classification": "scratch", "confidence": 0.900}
+  ]
+}

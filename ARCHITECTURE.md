@@ -61,6 +61,33 @@ no GC pauses in the WASM demo.
 Every source file carries an SPDX header. Dependencies are restricted to the
 MIT/Apache-2.0/BSD/Zlib family by `deny.toml`; GPL/LGPL/AGPL is hard-blocked.
 
+## Data tensors and the DNN pipeline
+
+`tpt-cv-dnn` keeps activations in a dense, C-contiguous `Tensor` of `f32`
+(`crate::tensor::Tensor`). `Image<T>` from `tpt-cv-core` is bridged to NCHW/NHWC
+tensors via `crate::bridge` with zero-copy when the layout permits.
+
+The inference path is:
+
+```
+ONNX bytes ──▶ onnx::parse_model ──▶ Graph (static shape inference + Kahn topo sort)
+                                        │
+                                        ▼
+                            Session::run(inputs) ──▶ operator kernels (CPU/SIMD, GPU via wgpu)
+```
+
+The ONNX decoder is hand-written (`onnx.rs`, no `protobuf`/`onnx` FFI) and is the
+untrusted-input boundary — malformed bytes must return `DnnError`, never panic.
+Backend selection is via `backend::select_backend`, defaulting to `CpuBackend`
+with a scalar fallback, and `WgpuBackend` when the `gpu` feature is enabled.
+
+## OpenCV migration
+
+For teams porting existing OpenCV pipelines, see
+[`docs/migrating-from-opencv.md`](docs/migrating-from-opencv.md) for a
+function-by-function mapping and the key convention differences (RGB vs BGR,
+destination-out buffers, generic sample types).
+
 ## Document history
 
 See `CHANGELOG.md` for version history and `docs/adr/` for decision records.

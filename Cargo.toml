@@ -22,7 +22,7 @@ keywords = ["computer-vision", "image", "no_std", "wasm", "opencv"]
 categories = ["multimedia::images", "science::robotics", "wasm"]
 
 [workspace.dependencies]
-tpt-cv-core = { path = "crates/tpt-cv-core", version = "0.1.0" }
+tpt-cv-core = { path = "crates/tpt-cv-core", version = "0.1.0", default-features = true }
 tpt-cv-filter = { path = "crates/tpt-cv-filter", version = "0.1.0" }
 tpt-cv-feature = { path = "crates/tpt-cv-feature", version = "0.1.0" }
 tpt-cv-geo = { path = "crates/tpt-cv-geo", version = "0.1.0" }

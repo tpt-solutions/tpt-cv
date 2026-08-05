@@ -11,7 +11,7 @@ keywords.workspace = true
 categories.workspace = true
 
 [dependencies]
-tpt-cv-core = { workspace = true, default-features = false }
+tpt-cv-core = { workspace = true }
 
 [features]
 default = ["std", "alloc"]

@@ -120,7 +120,12 @@ fn rdp_recursive(points: &[Point], start: usize, end: usize, epsilon: f32, resul
     let dy = y2 - y1;
     let seg_len_sq = dx * dx + dy * dy;
 
-    for (i, point) in points.iter().enumerate().skip(start + 1).take(end - start - 1) {
+    for (i, point) in points
+        .iter()
+        .enumerate()
+        .skip(start + 1)
+        .take(end - start - 1)
+    {
         let (x0, y0) = (point.x as f32, point.y as f32);
 
         let dist = if seg_len_sq < 1e-10 {

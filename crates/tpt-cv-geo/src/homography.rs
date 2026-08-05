@@ -16,8 +16,43 @@ pub fn estimate_homography(src: &[[f32; 2]; 4], dst: &[[f32; 2]; 4]) -> Option<[
     estimate_homography_from_points(src, dst)
 }
 
+/// Normalize a set of 2D points by translating the centroid to the origin and
+/// scaling so the mean distance to the centroid is `sqrt(2)`.
+///
+/// Returns the normalized points and the (3×3) similarity transform `T` that
+/// maps original → normalized coordinates. This conditioning step is what makes
+/// the Direct Linear Transform numerically stable for coordinates with large
+/// absolute magnitude (e.g. pixel values in the hundreds).
+fn normalize_points_2d(pts: &[[f32; 2]]) -> (Vec<[f32; 2]>, [f32; 9]) {
+    let n = pts.len() as f32;
+    let mut cx = 0.0;
+    let mut cy = 0.0;
+    for p in pts {
+        cx += p[0];
+        cy += p[1];
+    }
+    cx /= n;
+    cy /= n;
+    let mut mean_dist = 0.0;
+    for p in pts {
+        mean_dist += ((p[0] - cx).powi(2) + (p[1] - cy).powi(2)).sqrt();
+    }
+    mean_dist /= n;
+    let s = if mean_dist > 1e-12 {
+        (2.0f32).sqrt() / mean_dist
+    } else {
+        1.0
+    };
+    let norm: Vec<[f32; 2]> = pts
+        .iter()
+        .map(|p| [(p[0] - cx) * s, (p[1] - cy) * s])
+        .collect();
+    let t = [s, 0.0, -s * cx, 0.0, s, -s * cy, 0.0, 0.0, 1.0];
+    (norm, t)
+}
+
 /// Estimate a homography from an arbitrary number (>= 4) of point
-/// correspondences using the Direct Linear Transform.
+/// correspondences using the normalized Direct Linear Transform.
 ///
 /// `src` and `dst` must have equal length and at least 4 entries. Returns the
 /// 3×3 homography in row-major order, or `None` if the points are degenerate
@@ -27,12 +62,22 @@ pub fn estimate_homography_from_points(src: &[[f32; 2]], dst: &[[f32; 2]]) -> Op
         return None;
     }
 
+    // A homography is undefined when either point set is degenerate (all points
+    // collinear or coincident), so reject those up front.
+    if all_collinear(src) || all_collinear(dst) {
+        return None;
+    }
+
+    // Condition both point sets so the DLT constraint matrix is well scaled.
+    let (ns, ts) = normalize_points_2d(src);
+    let (nd, td) = normalize_points_2d(dst);
+
     // Each correspondence yields 2 rows of a `2n × 9` constraint matrix A (A h = 0):
     // [x, y, 1, 0, 0, 0, -x'*x, -x'*y, -x']
     // [0, 0, 0, x, y, 1, -y'*x, -y'*y, -y']
-    let n = src.len();
+    let n = ns.len();
     let mut a = vec![[0.0f32; 9]; 2 * n];
-    for (i, (src_pt, dst_pt)) in src.iter().zip(dst.iter()).enumerate() {
+    for (i, (src_pt, dst_pt)) in ns.iter().zip(nd.iter()).enumerate() {
         let (x, y) = (src_pt[0], src_pt[1]);
         let (xp, yp) = (dst_pt[0], dst_pt[1]);
 
@@ -61,10 +106,15 @@ pub fn estimate_homography_from_points(src: &[[f32; 2]], dst: &[[f32; 2]]) -> Op
 
     // Normalize so the (1,1) or last element is non-zero / h[8] == 1.
     let scale = if v[8].abs() > 1e-8 { v[8] } else { 1.0 };
-    let mut result = [0.0f32; 9];
+    let mut h_norm = [0.0f32; 9];
     for i in 0..9 {
-        result[i] = v[i] / scale;
+        h_norm[i] = v[i] / scale;
     }
+
+    // Denormalize: H = T_dst^{-1} H_norm T_src.
+    let tdt_inv = crate::linalg::mat3_inverse(&td)?;
+    let tmp = crate::linalg::mat3_mul(&tdt_inv, &h_norm);
+    let result = crate::linalg::mat3_mul(&tmp, &ts);
 
     // Verify the solution against the correspondences (reject degenerate fits).
     let mut max_err = 0.0f32;
@@ -80,6 +130,50 @@ pub fn estimate_homography_from_points(src: &[[f32; 2]], dst: &[[f32; 2]]) -> Op
     }
 
     Some(result)
+}
+
+/// Return `true` if the given 2D point set is degenerate for homography
+/// estimation — i.e. all points lie on a single line (or are coincident).
+fn all_collinear(pts: &[[f32; 2]]) -> bool {
+    let n = pts.len();
+    if n < 3 {
+        return true;
+    }
+    // Find two distinct points to define a reference line.
+    let mut a = None;
+    for i in 1..n {
+        if (pts[i][0] - pts[0][0]).abs() > 1e-6 || (pts[i][1] - pts[0][1]).abs() > 1e-6 {
+            a = Some(i);
+            break;
+        }
+    }
+    let a = match a {
+        Some(a) => a,
+        None => return true, // all coincident
+    };
+    let mut b = None;
+    for i in (a + 1)..n {
+        if (pts[i][0] - pts[a][0]).abs() > 1e-6 || (pts[i][1] - pts[a][1]).abs() > 1e-6 {
+            b = Some(i);
+            break;
+        }
+    }
+    let b = match b {
+        Some(b) => b,
+        None => return true, // fewer than two distinct points
+    };
+    let (x0, y0) = (pts[a][0], pts[a][1]);
+    let (dx, dy) = (pts[b][0] - x0, pts[b][1] - y0);
+    for i in 0..n {
+        if i == a || i == b {
+            continue;
+        }
+        let cross = (pts[i][0] - x0) * dy - (pts[i][1] - y0) * dx;
+        if cross.abs() > 1e-3 {
+            return false;
+        }
+    }
+    true
 }
 
 /// Apply a homography to a point (x, y), returning (x', y').
@@ -134,7 +228,6 @@ pub fn invert_homography(h: &[f32; 9]) -> Option<[f32; 9]> {
 
     Some(result)
 }
-
 
 #[cfg(test)]
 mod tests {

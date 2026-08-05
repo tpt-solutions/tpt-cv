@@ -1,0 +1,244 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! The graph IR: nodes (operators + I/O names), initializers, and a
+//! topologically-ordered CPU executor used by the default backend.
+
+use crate::error::{DnnError, Result};
+use crate::onnx::{self, ModelProto};
+use crate::ops::{self, Operator};
+use crate::tensor::Tensor;
+use alloc::boxed::Box;
+use alloc::collections::BTreeMap;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+/// A single graph node: a kernel plus its input/output value names.
+pub struct GraphNode {
+    pub op: Box<dyn Operator>,
+    pub inputs: Vec<String>,
+    pub outputs: Vec<String>,
+}
+
+impl GraphNode {
+    pub fn op_type(&self) -> &'static str {
+        self.op.op_type()
+    }
+}
+
+/// A compiled inference graph.
+pub struct Graph {
+    pub nodes: Vec<GraphNode>,
+    pub inputs: Vec<String>,
+    pub outputs: Vec<String>,
+    pub initializers: BTreeMap<String, Tensor>,
+}
+
+impl Graph {
+    /// Build a graph from a parsed ONNX model.
+    pub fn from_model(model: &ModelProto) -> Result<Graph> {
+        let g = &model.graph;
+        let mut initializers = BTreeMap::new();
+        for proto in &g.initializers {
+            let tensor = onnx::tensor_from_proto(proto)?;
+            initializers.insert(proto.name.clone(), tensor);
+        }
+        let mut nodes = Vec::with_capacity(g.nodes.len());
+        for node in &g.nodes {
+            let op = ops::build(&node.op_type, &node.attribute)?;
+            nodes.push(GraphNode {
+                op,
+                inputs: node.input.clone(),
+                outputs: node.output.clone(),
+            });
+        }
+        let inputs = g
+            .inputs
+            .iter()
+            .map(|v| v.name.clone())
+            .filter(|n| !initializers.contains_key(n))
+            .collect();
+        let outputs = g.outputs.iter().map(|v| v.name.clone()).collect();
+        Ok(Graph {
+            nodes,
+            inputs,
+            outputs,
+            initializers,
+        })
+    }
+
+    /// Topologically order node indices (Kahn). Produced-value names are
+    /// tracked so dependencies resolve regardless of input order.
+    fn topo_order(&self) -> Result<Vec<usize>> {
+        let mut produced = BTreeMap::new();
+        for (i, n) in self.nodes.iter().enumerate() {
+            for o in &n.outputs {
+                produced.insert(o.clone(), i);
+            }
+        }
+        let mut indeg = alloc::vec![0usize; self.nodes.len()];
+        let mut deps: Vec<Vec<usize>> = alloc::vec![Vec::new(); self.nodes.len()];
+        for (i, n) in self.nodes.iter().enumerate() {
+            for inp in &n.inputs {
+                if let Some(&src) = produced.get(inp) {
+                    if src != i {
+                        deps[i].push(src);
+                        indeg[i] += 1;
+                    }
+                }
+            }
+        }
+        // Stable queue of ready nodes.
+        let mut ready: Vec<usize> = (0..self.nodes.len()).filter(|&i| indeg[i] == 0).collect();
+        let mut order = Vec::new();
+        while let Some(i) = ready.pop() {
+            order.push(i);
+            // Releasing deps isn't needed: we only need a valid order, so we
+            // re-scan for newly-ready nodes each iteration.
+            for j in 0..self.nodes.len() {
+                if indeg[j] > 0 && !order.contains(&j) {
+                    let mut ok = true;
+                    for &d in &deps[j] {
+                        if !order.contains(&d) {
+                            ok = false;
+                            break;
+                        }
+                    }
+                    if ok {
+                        indeg[j] = 0;
+                        ready.push(j);
+                    }
+                }
+            }
+        }
+        if order.len() != self.nodes.len() {
+            return Err(DnnError::Graph("cycle or unresolved dependency"));
+        }
+        Ok(order)
+    }
+
+    /// Compute the output shapes of `node` given its concrete input tensors.
+    fn node_shapes(node: &GraphNode, inputs: &[&Tensor]) -> Result<Vec<Vec<usize>>> {
+        let shapes: Vec<Option<Vec<usize>>> =
+            inputs.iter().map(|t| Some(t.shape().to_vec())).collect();
+        match node.op.op_type() {
+            "Reshape" => {
+                let s = inputs[1].data().iter().map(|v| *v as usize).collect();
+                Ok(vec![s])
+            }
+            "Slice" => {
+                let starts = inputs[1].data();
+                let ends = inputs[2].data();
+                let axes: Vec<usize> = if inputs.len() > 3 && inputs[3].numel() > 0 {
+                    inputs[3].data().iter().map(|v| *v as usize).collect()
+                } else {
+                    (0..inputs[0].rank()).collect()
+                };
+                let steps = if inputs.len() > 4 && inputs[4].numel() > 0 {
+                    inputs[4].data().iter().map(|v| *v as isize).collect()
+                } else {
+                    alloc::vec![1isize; axes.len()]
+                };
+                let rank = inputs[0].rank();
+                let mut ranges: Vec<(usize, usize, isize)> =
+                    (0..rank).map(|_| (0, inputs[0].shape()[0], 1)).collect();
+                let _ = &mut ranges;
+                let mut out_shape = Vec::with_capacity(rank);
+                for d in 0..rank {
+                    // find this dim in axes
+                    let pos = axes.iter().position(|&a| a == d);
+                    match pos {
+                        Some(p) => {
+                            let st = steps[p];
+                            let dim = inputs[0].shape()[d] as isize;
+                            let s = starts[p] as isize;
+                            let e = ends[p] as isize;
+                            let lo = if s < 0 { dim + s } else { s }.clamp(0, dim);
+                            let hi = if e < 0 { dim + e } else { e }.clamp(0, dim);
+                            let span = hi - lo;
+                            let len = (span.abs() + st.abs() - 1) / st.abs();
+                            out_shape.push(len.max(0) as usize);
+                        }
+                        None => out_shape.push(inputs[0].shape()[d]),
+                    }
+                }
+                Ok(vec![out_shape])
+            }
+            "Resize" => {
+                if inputs.len() > 3 && inputs[3].numel() > 0 {
+                    Ok(vec![inputs[3].data().iter().map(|v| *v as usize).collect()])
+                } else if inputs.len() > 2 && inputs[2].numel() > 0 {
+                    let s = inputs[0].shape();
+                    let out: Vec<usize> = s
+                        .iter()
+                        .zip(inputs[2].data().iter())
+                        .map(|(a, sc)| (*a as f64 * *sc as f64).round() as usize)
+                        .collect();
+                    Ok(vec![out])
+                } else {
+                    Err(DnnError::Infer("Resize missing scales/sizes"))
+                }
+            }
+            _ => node.op.infer(&shapes),
+        }
+    }
+
+    /// Execute the graph with a caller-supplied per-node executor. The closure
+    /// receives the node index, its input tensors, and preallocated output
+    /// tensors (sized by shape inference, including dynamic Reshape/Slice/
+    /// Resize). This lets the CPU and GPU backends share topo-ordering and
+    /// allocation while differing only in how each node is computed.
+    pub fn execute_with(
+        &self,
+        named_inputs: &[(String, Tensor)],
+        mut run_node: impl FnMut(usize, &[&Tensor], &mut [Tensor]) -> Result<()>,
+    ) -> Result<Vec<Tensor>> {
+        let order = self.topo_order()?;
+        let mut store: BTreeMap<String, Tensor> = BTreeMap::new();
+        for (k, v) in &self.initializers {
+            store.insert(k.clone(), v.clone());
+        }
+        for (k, v) in named_inputs {
+            store.insert(k.clone(), v.clone());
+        }
+
+        for &i in &order {
+            let node = &self.nodes[i];
+            let mut ins: Vec<&Tensor> = Vec::new();
+            for name in &node.inputs {
+                if name.is_empty() {
+                    continue;
+                }
+                match store.get(name) {
+                    Some(t) => ins.push(t),
+                    None => return Err(DnnError::Graph("missing input value")),
+                }
+            }
+            let shapes = Self::node_shapes(node, &ins)?;
+            let dtype = ins
+                .first()
+                .map(|t| t.dtype())
+                .unwrap_or(crate::tensor::DataType::Float);
+            let mut outputs: Vec<Tensor> = shapes.iter().map(|s| Tensor::new(dtype, s)).collect();
+            run_node(i, &ins, &mut outputs)?;
+            for (name, out) in node.outputs.iter().zip(outputs) {
+                store.insert(name.clone(), out);
+            }
+        }
+
+        let mut result = Vec::with_capacity(self.outputs.len());
+        for name in &self.outputs {
+            match store.get(name) {
+                Some(t) => result.push(t.clone()),
+                None => return Err(DnnError::Graph("missing graph output")),
+            }
+        }
+        Ok(result)
+    }
+
+    /// Execute the whole graph on CPU, returning the graph outputs in declared
+    /// order. `named_inputs` (graph input name -> tensor) overrides any
+    /// matching initializer.
+    pub fn execute_cpu(&self, named_inputs: &[(String, Tensor)]) -> Result<Vec<Tensor>> {
+        self.execute_with(named_inputs, |i, ins, outs| self.nodes[i].op.run(ins, outs))
+    }
+}

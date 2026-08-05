@@ -42,9 +42,7 @@ pub fn mat3_vec(a: &Mat3, v: &Vec3) -> Vec3 {
 /// Transpose a 3×3 matrix.
 #[inline]
 pub fn mat3_transpose(a: &Mat3) -> Mat3 {
-    [
-        a[0], a[3], a[6], a[1], a[4], a[7], a[2], a[5], a[8],
-    ]
+    [a[0], a[3], a[6], a[1], a[4], a[7], a[2], a[5], a[8]]
 }
 
 /// Invert a 3×3 matrix. Returns `None` if singular.
@@ -124,7 +122,10 @@ pub fn svd_3x3(a: &Mat3) -> (Mat3, Vec3, Mat3) {
         }
     }
 
-    // Singular values are the column norms of m; U columns are the normalized columns.
+    // Singular values are the column norms of m. U columns are the normalized
+    // columns, then re-orthonormalized so that U is a proper rotation matrix even
+    // when a singular value is (near) zero — the essential-matrix decomposition
+    // relies on U being fully orthonormal down to its third column.
     let mut u = [0.0f32; 9];
     let mut s = [0.0f32; 3];
     for j in 0..3 {
@@ -139,10 +140,40 @@ pub fn svd_3x3(a: &Mat3) -> (Mat3, Vec3, Mat3) {
                 u[i * 3 + j] = m[i * 3 + j] / norm;
             }
         } else {
-            // Zero singular value: pick an orthogonal vector for U to keep it a rotation.
+            // Zero singular value: start from a canonical axis; Gram–Schmidt below
+            // (and a final cross product) turns it into a unit column orthogonal to
+            // the others.
             for i in 0..3 {
                 u[i * 3 + j] = if i == j { 1.0 } else { 0.0 };
             }
+        }
+    }
+    // Gram–Schmidt so the three U columns are mutually orthonormal.
+    for j in 1..3 {
+        for k in 0..j {
+            let dot = u[j] * u[k] + u[3 + j] * u[3 + k] + u[6 + j] * u[6 + k];
+            for i in 0..3 {
+                u[i * 3 + j] -= dot * u[i * 3 + k];
+            }
+        }
+        let n = (u[j] * u[j] + u[3 + j] * u[3 + j] + u[6 + j] * u[6 + j]).sqrt();
+        if n > 1e-15 {
+            for i in 0..3 {
+                u[i * 3 + j] /= n;
+            }
+        } else {
+            // Degenerate: recover a unit column orthogonal to the previous two.
+            let a = [u[0], u[3], u[6]];
+            let prev = 3 * (j - 1);
+            let b = [u[prev], u[prev + 1], u[prev + 2]];
+            let cr = [
+                a[1] * b[2] - a[2] * b[1],
+                a[2] * b[0] - a[0] * b[2],
+                a[0] * b[1] - a[1] * b[0],
+            ];
+            u[j] = cr[0];
+            u[3 + j] = cr[1];
+            u[6 + j] = cr[2];
         }
     }
 
@@ -170,7 +201,12 @@ pub fn svd_3x3(a: &Mat3) -> (Mat3, Vec3, Mat3) {
 }
 
 /// Permute the singular values and corresponding U/V columns into a new order.
-fn sort_svd(s: &[f32; 3], u: &[f32; 9], v: &[f32; 9], order: &[usize; 3]) -> ([f32; 3], [f32; 9], [f32; 9]) {
+fn sort_svd(
+    s: &[f32; 3],
+    u: &[f32; 9],
+    v: &[f32; 9],
+    order: &[usize; 3],
+) -> ([f32; 3], [f32; 9], [f32; 9]) {
     let mut s_new = [0.0f32; 3];
     let mut u_new = [0.0f32; 9];
     let mut v_new = [0.0f32; 9];
@@ -187,9 +223,7 @@ fn sort_svd(s: &[f32; 3], u: &[f32; 9], v: &[f32; 9], order: &[usize; 3]) -> ([f
 /// Dot product of columns `c1` and `c2` of a 3×3 matrix.
 #[inline]
 fn dot_col(m: &Mat3, c1: usize, c2: usize) -> f32 {
-    m[0 * 3 + c1] * m[0 * 3 + c2]
-        + m[1 * 3 + c1] * m[1 * 3 + c2]
-        + m[2 * 3 + c1] * m[2 * 3 + c2]
+    m[c1] * m[c2] + m[3 + c1] * m[3 + c2] + m[6 + c1] * m[6 + c2]
 }
 
 /// Find the eigenvector of a symmetric `n × n` matrix `a` (row-major) that
@@ -207,11 +241,13 @@ pub fn smallest_eigenvector(a: &[f32], n: usize, v: &mut [f32]) -> bool {
     }
 
     // Shift relative to the matrix scale so the smallest eigen-direction dominates.
+    // The shift must stay well above the linear-solver pivot floor, otherwise the
+    // (A + mu I) solve fails for small-scale (e.g. normalized-coordinate) inputs.
     let mut scale = 0.0f32;
     for i in 0..n {
         scale = scale.max(a[i * n + i].abs());
     }
-    let mu = if scale > 1e-12 { scale * 1e-9 } else { 1e-9 };
+    let mu = if scale > 1e-6 { scale * 1e-6 } else { 1e-9 };
 
     for _ in 0..500 {
         let mut shifted: Vec<f32> = a.to_vec();
@@ -373,7 +409,13 @@ mod tests {
             }
         }
         for k in 0..9 {
-            assert!((recon[k] - a[k]).abs() < 1e-3, "k={} recon={} a={}", k, recon[k], a[k]);
+            assert!(
+                (recon[k] - a[k]).abs() < 1e-3,
+                "k={} recon={} a={}",
+                k,
+                recon[k],
+                a[k]
+            );
         }
         // Singular values sorted non-increasing.
         assert!(s[0] >= s[1] - 1e-5);
@@ -404,7 +446,9 @@ mod tests {
         let mut vmat: Vec<f32> = Vec::new();
         let mut rng_state = 12345u64;
         let mut rng = || {
-            rng_state = rng_state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            rng_state = rng_state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
             rng_state
         };
         for _ in 0..40 {

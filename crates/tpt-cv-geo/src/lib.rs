@@ -3,11 +3,16 @@
 //! `tpt-cv-geo` — camera calibration, homography, and epipolar geometry.
 
 #![deny(unsafe_op_in_unsafe_fn)]
+// Dense linear-algebra helpers in this crate index fixed-size matrices with
+// explicit `i * 3 + j` loops; `needless_range_loop`/`manual_memcpy` fire on that
+// idiomatic style, so they are allowed crate-wide.
+#![allow(clippy::needless_range_loop)]
+#![allow(clippy::manual_memcpy)]
 
 extern crate alloc;
 
-pub mod camera;
 pub mod calibrate;
+pub mod camera;
 pub mod epipolar;
 pub mod homography;
 pub mod linalg;

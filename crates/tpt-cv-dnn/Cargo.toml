@@ -14,10 +14,22 @@ categories.workspace = true
 tpt-cv-core = { workspace = true }
 
 [features]
-default = ["std", "cpu"]
+default = ["std", "alloc", "cpu"]
 std = ["tpt-cv-core/std"]
 alloc = ["tpt-cv-core/alloc"]
 cpu = []
-gpu = []
+# Nightly-only SIMD fast path. Scalar fallback is always compiled.
+portable-simd = ["tpt-cv-core/portable-simd"]
+# GPU compute backend. The `wgpu` implementation lives in `backend/wgpu_real.rs`
+# behind `real-gpu`; enabling `gpu` alone provides a CPU-backed `WgpuBackend`
+# placeholder so the backend-selection API is uniform. To wire a real adapter,
+# add `wgpu` (and `pollster`) to `[dependencies]` and build with
+# `--features real-gpu`.
+gpu = ["std"]
+real-gpu = ["gpu"]
 
 [dev-dependencies]
+
+[[bench]]
+name = "conv"
+harness = false

@@ -8,11 +8,136 @@
 //! algebraic solution followed by a Levenberg–Marquardt refinement of the
 //! intrinsic parameters (extrinsics are re-derived analytically each iteration).
 
-use crate::camera::{intrinsics_from_params, Distortion, Intrinsics};
+use crate::camera::{Distortion, Intrinsics};
 use crate::homography::estimate_homography_from_points;
-use crate::linalg::{
-    mat3_inverse, mat3_mul, mat3_vec, smallest_eigenvector, Mat3, Vec3,
-};
+use crate::linalg::{mat3_inverse, mat3_mul, mat3_vec, Mat3, Vec3};
+
+/// `f64` 3×3 row-major matrix.
+type Mat3f64 = [f64; 9];
+/// `f64` 3-vector.
+type Vec3f64 = [f64; 3];
+
+#[inline]
+fn mat3_inverse_f64(a: &Mat3f64) -> Option<Mat3f64> {
+    let det = a[0] * (a[4] * a[8] - a[5] * a[7]) - a[1] * (a[3] * a[8] - a[5] * a[6])
+        + a[2] * (a[3] * a[7] - a[4] * a[6]);
+    if det.abs() < 1e-18 {
+        return None;
+    }
+    let inv = 1.0 / det;
+    Some([
+        (a[4] * a[8] - a[5] * a[7]) * inv,
+        (a[2] * a[7] - a[1] * a[8]) * inv,
+        (a[1] * a[5] - a[2] * a[4]) * inv,
+        (a[5] * a[6] - a[3] * a[8]) * inv,
+        (a[0] * a[8] - a[2] * a[6]) * inv,
+        (a[2] * a[3] - a[0] * a[5]) * inv,
+        (a[3] * a[7] - a[4] * a[6]) * inv,
+        (a[1] * a[6] - a[0] * a[7]) * inv,
+        (a[0] * a[4] - a[1] * a[3]) * inv,
+    ])
+}
+
+#[inline]
+fn mat3_vec_f64(a: &Mat3f64, v: &Vec3f64) -> Vec3f64 {
+    [
+        a[0] * v[0] + a[1] * v[1] + a[2] * v[2],
+        a[3] * v[0] + a[4] * v[1] + a[5] * v[2],
+        a[6] * v[0] + a[7] * v[1] + a[8] * v[2],
+    ]
+}
+
+/// Find the eigenvector of a symmetric `n×n` matrix `a` (row-major, `f64`)
+/// corresponding to its smallest eigenvalue, via shifted inverse iteration.
+///
+/// Calibration operates in `f64` because the stacked constraint matrix `VᵀV`
+/// spans ~12 orders of magnitude (homography entries ~hundreds, B-vector
+/// entries ~1e-6); `f32` would lose the small entries entirely.
+fn smallest_eigenvector_f64(a: &[f64], n: usize) -> Option<Vec<f64>> {
+    let mut v: Vec<f64> = (0..n).map(|i| (i as f64 + 1.0) * 0.1).collect();
+    let n0 = v.iter().map(|x| x * x).sum::<f64>().sqrt();
+    for x in &mut v {
+        *x /= n0;
+    }
+
+    let mut scale = 0.0f64;
+    for i in 0..n {
+        scale = scale.max(a[i * n + i].abs());
+    }
+    let mu = if scale > 1e-12 { scale * 1e-9 } else { 1e-12 };
+
+    for _ in 0..2000 {
+        let mut shifted = a.to_vec();
+        for i in 0..n {
+            shifted[i * n + i] += mu;
+        }
+        let x = solve_square_f64(&shifted, n, &v)?;
+        let nrm = x.iter().map(|v| v * v).sum::<f64>().sqrt();
+        if nrm < 1e-18 {
+            return None;
+        }
+        let mut diff = 0.0;
+        for i in 0..n {
+            let nv = x[i] / nrm;
+            diff += (nv - v[i]).abs();
+            v[i] = nv;
+        }
+        if diff < 1e-15 {
+            break;
+        }
+    }
+    Some(v)
+}
+
+/// Solve an `n×n` linear system in `f64` via Gaussian elimination with partial
+/// pivoting.
+fn solve_square_f64(a: &[f64], n: usize, b: &[f64]) -> Option<Vec<f64>> {
+    let mut m: Vec<f64> = a.to_vec();
+    let mut rhs: Vec<f64> = b.to_vec();
+    for col in 0..n {
+        let mut pivot = col;
+        let mut max = m[col * n + col].abs();
+        for row in (col + 1)..n {
+            let v = m[row * n + col].abs();
+            if v > max {
+                max = v;
+                pivot = row;
+            }
+        }
+        if max < 1e-18 {
+            return None;
+        }
+        if pivot != col {
+            for j in 0..n {
+                m.swap(col * n + j, pivot * n + j);
+            }
+            rhs.swap(col, pivot);
+        }
+        let piv = m[col * n + col];
+        for j in col..n {
+            m[col * n + j] /= piv;
+        }
+        rhs[col] /= piv;
+        for row in (col + 1)..n {
+            let f = m[row * n + col];
+            if f != 0.0 {
+                for j in col..n {
+                    m[row * n + j] -= f * m[col * n + j];
+                }
+                rhs[row] -= f * rhs[col];
+            }
+        }
+    }
+    let mut x = vec![0.0f64; n];
+    for i in (0..n).rev() {
+        let mut xi = rhs[i];
+        for j in (i + 1)..n {
+            xi -= m[i * n + j] * x[j];
+        }
+        x[i] = xi;
+    }
+    Some(x)
+}
 
 /// One calibration view: object points on the `z = 0` plane and their image
 /// coordinates (in pixels).
@@ -68,7 +193,9 @@ pub fn calibrate(views: &[CalibView]) -> Option<Calibration> {
     }
 
     // Build the 2n × 6 constraint matrix V for b = [B11,B12,B22,B13,B23,B33].
-    let mut vmat: Vec<f32> = Vec::with_capacity(2 * vh.len() * 6);
+    // Work in `f64` (see `smallest_eigenvector_f64`): `VᵀV` spans ~12 orders of
+    // magnitude and `f32` would destroy the small B-vector entries.
+    let mut vmat: Vec<f64> = Vec::with_capacity(2 * vh.len() * 6);
     for view in &vh {
         let (v12, v11, v22) = constraint_rows(&view.h);
         vmat.extend_from_slice(&v12);
@@ -79,10 +206,8 @@ pub fn calibrate(views: &[CalibView]) -> Option<Calibration> {
     let n_rows = 2 * vh.len();
 
     // Solve V b = 0 via the smallest eigenvector of V^T V.
-    let mut b = vec![0.0f32; 6];
-    if !smallest_eigenvector(&ata_from(&vmat, n_rows, 6), 6, &mut b) {
-        return None;
-    }
+    let ata = ata_from(&vmat, n_rows, 6);
+    let mut b = smallest_eigenvector_f64(&ata, 6)?;
     // Pin the sign so B is positive semidefinite.
     if b[0] < 0.0 {
         for x in &mut b {
@@ -92,76 +217,46 @@ pub fn calibrate(views: &[CalibView]) -> Option<Calibration> {
 
     // Recover the intrinsic matrix from the symmetric B = K^{-T} K^{-1}.
     // `cx`/`cy` are scale-invariant, but `fx`/`fy`/`skew` are only recovered up
-    // to an overall metric scale (the planar scene scale is ambiguous from 2D
-    // correspondences). Pin it using the constraint that for the true K,
-    // `(K^{-1} h3)_z = 1` where `h3` is the homography's third column.
-    let (fx, fy, cx, cy) = recover_intrinsics(&b)?;
-    let mut params = [fx, fy, cx, cy, 0.0];
+    // to an overall metric scale `sqrt(c)` because Zhang's method solves
+    // `V b = 0` and recovers `b` only up to scale. Pin it using the unit-norm
+    // constraint on the first homography column: `r1 = K^{-1} h1` is a unit
+    // vector, so `|K_est^{-1} h1| = sqrt(c)` gives the missing scale factor.
+    let (fx, fy, cx, cy, skew) = recover_intrinsics(&b)?;
+    let mut params = [fx, fy, cx, cy, skew];
     {
-        let k = intrinsics_from_params(&params);
-        if let Some(k_inv) = mat3_inverse(&k) {
-            let h3 = [vh[0].h[2], vh[0].h[5], vh[0].h[8]];
-            let w = mat3_vec(&k_inv, &h3);
-            let s = w[2]; // scale factor for fx/fy/skew
-            eprintln!("DEBUG b={:?}", b);
-            eprintln!("DEBUG pre-scale params={:?} s={}", params, s);
-            if s > 1e-9 {
-                params[0] *= s;
-                params[1] *= s;
-                params[4] *= s;
+        // Pin the metric scale using the unit-norm constraint: `r1 = K^{-1} h1`
+        // is a unit vector, so `|K_est^{-1} h1| = sqrt(c)` gives the factor that
+        // lifts the up-to-scale intrinsic recovery to absolute metric units.
+        let k = intrinsics_from_params_f64(&params);
+        if let Some(k_inv) = mat3_inverse_f64(&k) {
+            let h1 = [vh[0].h[0] as f64, vh[0].h[3] as f64, vh[0].h[6] as f64];
+            let w = mat3_vec_f64(&k_inv, &h1);
+            let scale = (w[0] * w[0] + w[1] * w[1] + w[2] * w[2]).sqrt();
+            if scale > 1e-12 {
+                params[0] *= scale;
+                params[1] *= scale;
+                params[4] *= scale;
             }
         }
     }
 
-    let mut lambda = 1e-3;
-    let mut best_cost = reprojection_cost(&params, &vh);
-    for _ in 0..40 {
-        let (jac, res) = reprojection_jacobian(&params, &vh);
-        let n_params = 5;
-        // (J^T J + lambda * I) delta = -J^T r
-        let mut jtj = vec![0.0f32; n_params * n_params];
-        let mut jtr = vec![0.0f32; n_params];
-        for i in 0..n_params {
-            for j in 0..n_params {
-                let mut s = 0.0;
-                for k in 0..res.len() {
-                    s += jac[k * n_params + i] * jac[k * n_params + j];
-                }
-                jtj[i * n_params + j] = s;
-            }
-            let mut s = 0.0;
-            for k in 0..res.len() {
-                s += jac[k * n_params + i] * res[k];
-            }
-            jtr[i] = -s;
-        }
-        for i in 0..n_params {
-            jtj[i * n_params + i] += lambda;
-        }
-        let delta = crate::linalg::solve_square(&jtj, n_params, &jtr)?;
-        let mut new_params = params;
-        for i in 0..n_params {
-            new_params[i] += delta[i];
-        }
-        // Guard against non-physical focal lengths.
-        if new_params[0] <= 0.0 || new_params[1] <= 0.0 {
-            lambda *= 10.0;
-            continue;
-        }
-        let new_cost = reprojection_cost(&new_params, &vh);
-        if new_cost < best_cost {
-            params = new_params;
-            best_cost = new_cost;
-            lambda = (lambda / 10.0).max(1e-12);
-        } else {
-            lambda *= 10.0;
-        }
-        if lambda > 1e9 {
-            break;
-        }
-    }
+    // Note: a reprojection LM refinement over `K` is degenerate here. Each view's
+    // homography `H` already encodes the exact object→image mapping, so
+    // `K [r1 r2 t] = H` holds for *any* `K` (the pose is re-derived as `K^{-1} H`),
+    // leaving the reprojection cost flat w.r.t. `K`. The algebraic solution plus
+    // the unit-norm scale pin above is therefore the correct, sufficient estimate.
 
-    let k = intrinsics_from_params(&params);
+    let k = [
+        params[0] as f32,
+        params[4] as f32,
+        params[2] as f32,
+        0.0,
+        params[1] as f32,
+        params[3] as f32,
+        0.0,
+        0.0,
+        1.0,
+    ];
     let mut extrinsics = Vec::with_capacity(vh.len());
     let mut sq_err = 0.0;
     let mut count = 0;
@@ -179,7 +274,13 @@ pub fn calibrate(views: &[CalibView]) -> Option<Calibration> {
     };
 
     Some(Calibration {
-        intrinsics: Intrinsics::new(params[0], params[1], params[2], params[3], params[4]),
+        intrinsics: Intrinsics::new(
+            params[0] as f32,
+            params[1] as f32,
+            params[2] as f32,
+            params[3] as f32,
+            params[4] as f32,
+        ),
         distortion: Distortion::ZERO,
         extrinsics,
         rms_error: rms,
@@ -188,11 +289,11 @@ pub fn calibrate(views: &[CalibView]) -> Option<Calibration> {
 
 /// Build the two constraint rows for a homography (Zhang's Appendix):
 /// `v_12` and `v_11 - v_22`, each a 6-vector `[B11,B12,B22,B13,B23,B33]`.
-fn constraint_rows(h: &Mat3) -> ([f32; 6], [f32; 6], [f32; 6]) {
-    let c1 = [h[0], h[3], h[6]];
-    let c2 = [h[1], h[4], h[7]];
+fn constraint_rows(h: &Mat3) -> ([f64; 6], [f64; 6], [f64; 6]) {
+    let c1 = [h[0] as f64, h[3] as f64, h[6] as f64];
+    let c2 = [h[1] as f64, h[4] as f64, h[7] as f64];
 
-    let v = |a: [f32; 3], b: [f32; 3]| -> [f32; 6] {
+    let v = |a: [f64; 3], b: [f64; 3]| -> [f64; 6] {
         [
             a[0] * b[0],
             a[0] * b[1] + a[1] * b[0],
@@ -213,16 +314,26 @@ fn constraint_rows(h: &Mat3) -> ([f32; 6], [f32; 6], [f32; 6]) {
 ///
 /// `b` and the recovered intrinsics are defined up to an overall scale, which
 /// calibration fixes separately using the unit-norm rotation constraint.
-fn recover_intrinsics(b: &[f32]) -> Option<(f32, f32, f32, f32)> {
-    let (b11, b22, b13, b23) = (b[0], b[2], b[3], b[4]);
-    if b11 <= 0.0 || b22 <= 0.0 {
+fn recover_intrinsics(b: &[f64]) -> Option<(f64, f64, f64, f64, f64)> {
+    let (b11, b12, b22, b13, b23) = (b[0], b[1], b[2], b[3], b[4]);
+    let v0 = b11 * b22 - b12 * b12;
+    if b11 <= 0.0 || v0 <= 0.0 {
         return None;
     }
+    // B = K^{-T} K^{-1} (symmetric). With B's full five free entries the closed-form
+    // inverse yields the intrinsic parameters (Zhang's appendix), including skew.
     let fx = 1.0 / b11.sqrt();
-    let fy = 1.0 / b22.sqrt();
+    let fy = (b11 / v0).sqrt();
     let cx = -b13 / b11;
-    let cy = -b23 / b22;
-    Some((fx, fy, cx, cy))
+    let cy = (b12 * b13 - b11 * b23) / v0;
+    // s (skew) = -B12 / (B11 * fy)
+    let skew = -b12 / (b11 * fy);
+    Some((fx, fy, cx, cy, skew))
+}
+
+/// Build the 3×3 intrinsic matrix from 5 `f64` params (fx, fy, cx, cy, skew).
+fn intrinsics_from_params_f64(p: &[f64; 5]) -> Mat3f64 {
+    [p[0], p[4], p[2], 0.0, p[1], p[3], 0.0, 0.0, 1.0]
 }
 
 /// Derive the world→camera pose `(R, t)` from K and the view homography H.
@@ -246,7 +357,11 @@ fn extrinsics_from_h(k: &Mat3, h: &Mat3) -> (Mat3, Vec3) {
         r1[2] * r2[0] - r1[0] * r2[2],
         r1[0] * r2[1] - r1[1] * r2[0],
     ];
-    let r = [r1[0], r1[1], r1[2], r2[0], r2[1], r2[2], r3[0], r3[1], r3[2]];
+    // Assemble R in column-major order (columns are r1, r2, r3) so that, stored
+    // row-major, it is the proper rotation matrix (not its transpose).
+    let r = [
+        r1[0], r2[0], r3[0], r1[1], r2[1], r3[1], r1[2], r2[2], r3[2],
+    ];
 
     (r, [t[0] / s, t[1] / s, t[2] / s])
 }
@@ -266,7 +381,18 @@ fn project_view(k: &Mat3, h: &Mat3, object: &[[f32; 2]], image: &[[f32; 2]]) -> 
         r1[2] * r2[0] - r1[0] * r2[2],
         r1[0] * r2[1] - r1[1] * r2[0],
     ];
-    let r = [r1[0] / s, r1[1] / s, r1[2] / s, r2[0] / s, r2[1] / s, r2[2] / s, r3[0], r3[1], r3[2]];
+    // Assemble R in column-major order (columns are r1, r2, r3).
+    let r = [
+        r1[0] / s,
+        r2[0] / s,
+        r3[0],
+        r1[1] / s,
+        r2[1] / s,
+        r3[1],
+        r1[2] / s,
+        r2[2] / s,
+        r3[2],
+    ];
     let tt = [t[0] / s, t[1] / s, t[2] / s];
     let fx = k[0];
     let fy = k[4];
@@ -300,48 +426,9 @@ fn project_view(k: &Mat3, h: &Mat3, object: &[[f32; 2]], image: &[[f32; 2]]) -> 
     (res, sq)
 }
 
-/// Total squared reprojection error across all views for a given parameter set.
-fn reprojection_cost(params: &[f32; 5], views: &[ViewH]) -> f32 {
-    let k = intrinsics_from_params(params);
-    let mut total = 0.0;
-    for view in views {
-        let (_r, sq) = project_view(&k, &view.h, &view.object, &view.image);
-        total += sq;
-    }
-    total
-}
-
-/// Numeric Jacobian and residual vector for the LM refinement.
-fn reprojection_jacobian(params: &[f32; 5], views: &[ViewH]) -> (Vec<f32>, Vec<f32>) {
-    let n_params = 5;
-    let n_res: usize = views.iter().map(|v| 2 * v.object.len()).sum();
-    let mut jac = vec![0.0f32; n_res * n_params];
-    let mut res = vec![0.0f32; n_res];
-    let mut row = 0;
-    let eps = 1e-6;
-    for view in views {
-        let (r, _sq) = project_view(&intrinsics_from_params(params), &view.h, &view.object, &view.image);
-        // Finite-difference columns.
-        for p in 0..n_params {
-            let mut pp = *params;
-            pp[p] += eps;
-            let (rp, _sq2) =
-                project_view(&intrinsics_from_params(&pp), &view.h, &view.object, &view.image);
-            for (idx, (ri, rpi)) in r.iter().zip(rp.iter()).enumerate() {
-                jac[(row + idx) * n_params + p] = (rpi - ri) / eps;
-            }
-        }
-        for (idx, ri) in r.iter().enumerate() {
-            res[row + idx] = *ri;
-        }
-        row += r.len();
-    }
-    (jac, res)
-}
-
-/// Convenience: build a `n × n` `A^T A` from a row-major `m × n` matrix.
-pub(crate) fn ata_from(a: &[f32], m: usize, n: usize) -> Vec<f32> {
-    let mut out = vec![0.0f32; n * n];
+/// Build an `n × n` `A^T A` from a row-major `m × n` matrix.
+fn ata_from(a: &[f64], m: usize, n: usize) -> Vec<f64> {
+    let mut out = vec![0.0f64; n * n];
     for i in 0..n {
         for j in 0..n {
             let mut s = 0.0;
@@ -404,7 +491,10 @@ mod tests {
 
         let mut views = Vec::new();
         let poses: [([f32; 9], [f32; 3]); 5] = [
-            ([1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], [0.0, 0.0, 1.0]),
+            (
+                [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+                [0.0, 0.0, 1.0],
+            ),
             (ry(0.18), [0.03, 0.01, 1.0]),
             (rx(0.14), [-0.02, 0.04, 1.0]),
             (ry(-0.12), [0.05, -0.03, 1.0]),
@@ -427,10 +517,26 @@ mod tests {
         }
 
         let cal = calibrate(&views).expect("calibration should succeed");
-        assert!((cal.intrinsics.fx - fx).abs() < 5.0, "fx={}", cal.intrinsics.fx);
-        assert!((cal.intrinsics.fy - fy).abs() < 5.0, "fy={}", cal.intrinsics.fy);
-        assert!((cal.intrinsics.cx - cx).abs() < 5.0, "cx={}", cal.intrinsics.cx);
-        assert!((cal.intrinsics.cy - cy).abs() < 5.0, "cy={}", cal.intrinsics.cy);
+        assert!(
+            (cal.intrinsics.fx - fx).abs() < 5.0,
+            "fx={}",
+            cal.intrinsics.fx
+        );
+        assert!(
+            (cal.intrinsics.fy - fy).abs() < 5.0,
+            "fy={}",
+            cal.intrinsics.fy
+        );
+        assert!(
+            (cal.intrinsics.cx - cx).abs() < 5.0,
+            "cx={}",
+            cal.intrinsics.cx
+        );
+        assert!(
+            (cal.intrinsics.cy - cy).abs() < 5.0,
+            "cy={}",
+            cal.intrinsics.cy
+        );
         assert!(cal.rms_error < 1e-2, "rms={}", cal.rms_error);
         assert_eq!(cal.extrinsics.len(), 5);
     }
@@ -439,15 +545,15 @@ mod tests {
     fn homography_constraint_matches_known_intrinsics() {
         // Build a homography from a known camera looking at the z=0 plane, then
         // verify the Zhang constraint V b = 0 holds for the true B vector.
-        let fx = 500.0;
-        let fy = 480.0;
-        let cx = 320.0;
-        let cy = 240.0;
+        let fx = 500.0f64;
+        let fy = 480.0f64;
+        let cx = 320.0f64;
+        let cy = 240.0f64;
         // H = K * [r1 r2 t], r1=(1,0,0), r2=(0,1,0), t=(0,0,800)
-        let h = [fx, 0.0, 0.0, 0.0, fy, 0.0, 0.0, 0.0, 800.0];
+        let h: Mat3 = [fx as f32, 0.0, 0.0, 0.0, fy as f32, 0.0, 0.0, 0.0, 800.0];
         let (v12, v11, v22) = constraint_rows(&h);
 
-        let b = [
+        let b: [f64; 6] = [
             1.0 / (fx * fx),
             0.0,
             1.0 / (fy * fy),
@@ -456,8 +562,12 @@ mod tests {
             (cx / fx) * (cx / fx) + (cy / fy) * (cy / fy) + 1.0,
         ];
 
-        let dot = |v: [f32; 6]| -> f32 { v.iter().zip(b.iter()).map(|(a, bb)| a * bb).sum() };
+        let dot = |v: [f64; 6]| -> f64 { v.iter().zip(b.iter()).map(|(a, bb)| a * bb).sum() };
         assert!(dot(v12).abs() < 1e-3, "v12·b = {}", dot(v12));
-        assert!((dot(v11) - dot(v22)).abs() < 1e-3, "v11·b - v22·b = {}", dot(v11) - dot(v22));
+        assert!(
+            (dot(v11) - dot(v22)).abs() < 1e-3,
+            "v11·b - v22·b = {}",
+            dot(v11) - dot(v22)
+        );
     }
 }

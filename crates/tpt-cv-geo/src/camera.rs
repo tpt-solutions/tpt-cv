@@ -32,7 +32,13 @@ pub struct Distortion {
 
 impl Distortion {
     /// No distortion.
-    pub const ZERO: Distortion = Distortion { k1: 0.0, k2: 0.0, k3: 0.0, p1: 0.0, p2: 0.0 };
+    pub const ZERO: Distortion = Distortion {
+        k1: 0.0,
+        k2: 0.0,
+        k3: 0.0,
+        p1: 0.0,
+        p2: 0.0,
+    };
 }
 
 /// Intrinsic camera parameters.
@@ -53,12 +59,20 @@ pub struct Intrinsics {
 impl Intrinsics {
     /// Construct intrinsics.
     pub fn new(fx: f32, fy: f32, cx: f32, cy: f32, skew: f32) -> Self {
-        Self { fx, fy, cx, cy, skew }
+        Self {
+            fx,
+            fy,
+            cx,
+            cy,
+            skew,
+        }
     }
 
     /// The 3×3 intrinsic matrix `K` (row-major).
     pub fn matrix(&self) -> Mat3 {
-        [self.fx, self.skew, self.cx, 0.0, self.fy, self.cy, 0.0, 0.0, 1.0]
+        [
+            self.fx, self.skew, self.cx, 0.0, self.fy, self.cy, 0.0, 0.0, 1.0,
+        ]
     }
 }
 
@@ -122,7 +136,11 @@ impl PinholeCamera {
     pub fn project(&self, point: &Vec3) -> (f32, f32, bool) {
         // World → camera.
         let cam = mat3_vec(&self.rotation, point);
-        let cam = [cam[0] + self.translation[0], cam[1] + self.translation[1], cam[2] + self.translation[2]];
+        let cam = [
+            cam[0] + self.translation[0],
+            cam[1] + self.translation[1],
+            cam[2] + self.translation[2],
+        ];
         if cam[2] <= 1e-9 {
             return (0.0, 0.0, false);
         }
@@ -140,7 +158,11 @@ impl PinholeCamera {
     /// Project a 3D world point to pixel coordinates *without* distortion.
     pub fn project_undistorted(&self, point: &Vec3) -> (f32, f32, bool) {
         let cam = mat3_vec(&self.rotation, point);
-        let cam = [cam[0] + self.translation[0], cam[1] + self.translation[1], cam[2] + self.translation[2]];
+        let cam = [
+            cam[0] + self.translation[0],
+            cam[1] + self.translation[1],
+            cam[2] + self.translation[2],
+        ];
         if cam[2] <= 1e-9 {
             return (0.0, 0.0, false);
         }
@@ -216,7 +238,11 @@ pub fn intrinsics_from_matrix(k: &Mat3) -> Intrinsics {
 /// along `+z` (computer-vision convention) toward `target` with `up` as the
 /// world up vector.
 pub fn look_at(center: &Vec3, target: &Vec3, up: &Vec3) -> (Mat3, Vec3) {
-    let mut fwd = [target[0] - center[0], target[1] - center[1], target[2] - center[2]];
+    let mut fwd = [
+        target[0] - center[0],
+        target[1] - center[1],
+        target[2] - center[2],
+    ];
     let flen = (fwd[0] * fwd[0] + fwd[1] * fwd[1] + fwd[2] * fwd[2]).sqrt();
     for c in &mut fwd {
         *c /= flen;
@@ -247,11 +273,6 @@ pub fn look_at(center: &Vec3, target: &Vec3, up: &Vec3) -> (Mat3, Vec3) {
         -(fwd[0] * center[0] + fwd[1] * center[1] + fwd[2] * center[2]),
     ];
     (rotation, translation)
-}
-
-/// Helper used by calibration: intrinsic matrix from 5 params (fx, fy, cx, cy, skew).
-pub(crate) fn intrinsics_from_params(p: &[f32; 5]) -> Mat3 {
-    [p[0], p[3], p[2], 0.0, p[1], p[4], 0.0, 0.0, 1.0]
 }
 
 #[cfg(test)]
@@ -288,7 +309,13 @@ mod tests {
 
     #[test]
     fn distort_roundtrip() {
-        let d = Distortion { k1: 0.1, k2: -0.05, k3: 0.01, p1: 0.02, p2: -0.01 };
+        let d = Distortion {
+            k1: 0.1,
+            k2: -0.05,
+            k3: 0.01,
+            p1: 0.02,
+            p2: -0.01,
+        };
         let cam = PinholeCamera {
             intrinsics: Intrinsics::new(500.0, 500.0, 320.0, 240.0, 0.0),
             rotation: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],

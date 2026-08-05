@@ -72,8 +72,7 @@ fn enforce_rank2(m: &Mat3) -> Mat3 {
     let mut recon = [0.0f32; 9];
     for i in 0..3 {
         for j in 0..3 {
-            recon[i * 3 + j] =
-                u[i * 3] * s1 * v[j * 3] + u[i * 3 + 1] * s1 * v[j * 3 + 1] + 0.0;
+            recon[i * 3 + j] = u[i * 3] * s1 * v[j * 3] + u[i * 3 + 1] * s1 * v[j * 3 + 1];
         }
     }
     recon
@@ -138,7 +137,10 @@ impl Lcg {
         Self { state: seed | 1 }
     }
     fn next(&mut self) -> u64 {
-        self.state = self.state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        self.state = self
+            .state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
         self.state
     }
     fn range(&mut self, n: usize) -> usize {
@@ -261,10 +263,26 @@ pub fn estimate_essential_8point(
     Some(e)
 }
 
+/// Re-normalize an essential matrix so its two non-zero singular values are
+/// equal and its third singular value is zero: `E = U diag(1, 1, 0) V^T`.
+fn enforce_essential(m: &Mat3) -> Mat3 {
+    let (u, _s, v) = svd_3x3(m);
+    let mut recon = [0.0f32; 9];
+    for i in 0..3 {
+        for j in 0..3 {
+            recon[i * 3 + j] = u[i * 3] * v[j * 3] + u[i * 3 + 1] * v[j * 3 + 1];
+        }
+    }
+    recon
+}
+
 /// Decompose an essential matrix into the four candidate `(R, t)` solutions,
 /// where `t` is the translation direction (unit length) from camera 1 to 2.
 pub fn decompose_essential(e: &Mat3) -> [(Mat3, Vec3); 4] {
-    let (u, _s, v) = svd_3x3(e);
+    // The input may carry residual scale/rank-3 error from the estimation step;
+    // re-impose the exact essential-matrix constraint before decomposing.
+    let e = enforce_essential(e);
+    let (u, _s, v) = svd_3x3(&e);
     // Ensure U and V are proper rotations (det = +1) so the recovered R is a
     // proper rotation rather than a reflection.
     let mut u = u;
@@ -297,8 +315,7 @@ pub fn decompose_essential(e: &Mat3) -> [(Mat3, Vec3); 4] {
 
 /// Determinant of a 3×3 (row-major) matrix.
 fn mat3_det(m: &Mat3) -> f32 {
-    m[0] * (m[4] * m[8] - m[5] * m[7])
-        - m[1] * (m[3] * m[8] - m[5] * m[6])
+    m[0] * (m[4] * m[8] - m[5] * m[7]) - m[1] * (m[3] * m[8] - m[5] * m[6])
         + m[2] * (m[3] * m[7] - m[4] * m[6])
 }
 
@@ -420,7 +437,10 @@ mod tests {
                 baseline_x = true;
             }
         }
-        assert!(proper, "decomposed solutions are not proper rotations/unit translations");
+        assert!(
+            proper,
+            "decomposed solutions are not proper rotations/unit translations"
+        );
         assert!(baseline_x, "no solution has baseline along x");
     }
 
@@ -435,9 +455,7 @@ mod tests {
         let t = [t[0] / tn, t[1] / tn, t[2] / tn];
 
         // skew(t)
-        let skew = [
-            0.0, -t[2], t[1], t[2], 0.0, -t[0], -t[1], t[0], 0.0,
-        ];
+        let skew = [0.0, -t[2], t[1], t[2], 0.0, -t[0], -t[1], t[0], 0.0];
         let e = mat3_mul(&skew, &r);
 
         let sols = decompose_essential(&e);
@@ -452,9 +470,7 @@ mod tests {
             assert!((det - 1.0).abs() < 1e-3, "det={}", det);
             assert!((tt[0] * tt[0] + tt[1] * tt[1] + tt[2] * tt[2] - 1.0).abs() < 1e-3);
 
-            let skew_t = [
-                0.0, -tt[2], tt[1], tt[2], 0.0, -tt[0], -tt[1], tt[0], 0.0,
-            ];
+            let skew_t = [0.0, -tt[2], tt[1], tt[2], 0.0, -tt[0], -tt[1], tt[0], 0.0];
             let e2 = mat3_mul(&skew_t, rt);
             // Compare e2 to e up to scale: ratio of corresponding elements.
             let ratio = e2[0] / e[0];

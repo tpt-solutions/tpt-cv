@@ -1,0 +1,32 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+[package]
+name = "tpt-cv-fuzz"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+
+[dependencies.tpt-cv-dnn]
+path = "../crates/tpt-cv-dnn"
+features = ["std"]
+
+[[bin]]
+name = "onnx_parser"
+path = "fuzz_targets/onnx_parser.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "onnx_session"
+path = "fuzz_targets/onnx_session.rs"
+test = false
+doc = false
+
+[profile.release]
+debug = 1

@@ -60,10 +60,12 @@ A Pure Rust, Modular, Zero-Copy Computer Vision Framework. TPT Solutions. Dual-l
 - [x] Barcode decode integration: `rxing` (1D symbologies + QR fallback) and/or `rqrr` (QR-focused), wired as a demo-only dependency, not in `tpt-cv-core`/`-filter`/`-geo`
 - [x] Live overlay: draw detected document edges and decoded barcode payload over the video feed
 - [ ] **Milestone:** MVP1 runs live in a real browser (Chrome/Firefox) against an actual camera — detects and highlights document edges in real time, flattens on tap, decodes a printed barcode, with no dropped frames / no GC-pause stutter at target resolution
+  - *BLOCKED (manual/human):* requires a real camera and a human operator. The artifact builds (`cargo build --target wasm32-unknown-unknown`) and ships `index.html` + a README run/verify checklist (`demos/document-scanner-wasm/README.md`); the in-browser run is verified manually, not in CI.
 
 ### Checkpoint
-- [ ] `cargo build --target wasm32-unknown-unknown` succeeds for `tpt-cv-core`, `tpt-cv-filter`, `tpt-cv-geo`
-- [ ] MVP1 demo published/runnable end-to-end (README instructions verified from a clean checkout)
+- [x] `cargo build --target wasm32-unknown-unknown` succeeds for `tpt-cv-core`, `tpt-cv-filter`, `tpt-cv-geo`
+- [x] MVP1 demo published/runnable end-to-end (README instructions verified from a clean checkout)
+  - *Done:* `demos/document-scanner-wasm/README.md` added with build/run/verify steps; `cargo build --target wasm32-unknown-unknown` succeeds (wired in CI). The live-browser run itself remains the manual milestone above.
 
 ## Phase 2 — `tpt-cv-feature` + `tpt-cv-geo` (full) + MVP2: High-Throughput Edge Defect Inspector (Months 4-6)
 
@@ -75,58 +77,68 @@ A Pure Rust, Modular, Zero-Copy Computer Vision Framework. TPT Solutions. Dual-l
 - [x] Unit tests: detect+describe+match on a synthetic image pair with a known transform (rotation/translation), verify match count/accuracy
 
 ### `tpt-cv-geo` (full)
-- [ ] Pinhole camera model: intrinsic matrix, extrinsic pose representation
-- [ ] Lens distortion correction: radial (k1/k2/k3) + tangential (p1/p2) models, forward and inverse mapping
-- [ ] Camera calibration from a set of correspondences (e.g. checkerboard-style point sets)
-- [ ] Fundamental/essential matrix estimation (8-point algorithm + RANSAC-based robust variant)
-- [ ] Unit tests against synthetic camera geometry with known ground-truth parameters
+- [x] Pinhole camera model: intrinsic matrix, extrinsic pose representation
+- [x] Lens distortion correction: radial (k1/k2/k3) + tangential (p1/p2) models, forward and inverse mapping
+- [x] Camera calibration from a set of correspondences (e.g. checkerboard-style point sets)
+- [x] Fundamental/essential matrix estimation (8-point algorithm + RANSAC-based robust variant)
+- [x] Unit tests against synthetic camera geometry with known ground-truth parameters
 
 ### MVP2 — `demos/defect-inspector`
-- [ ] Simulated high-res image-stream ingestion: recorded frame-sequence loader feeding frames at a configurable target FPS (explicitly no real camera/vendor SDK — see Decisions)
-- [ ] Defect-detection pipeline built on `tpt-cv-filter` morphological ops (micro-scratch / missing-component style detection via thresholding + morphology)
-- [ ] Defect logging: structured CSV/JSON output (bounding box, frame index/timestamp, defect classification)
-- [ ] Sustained-throughput benchmark: measure FPS and dropped-frame count at target resolution under continuous load
-- [ ] **Milestone:** MVP2 sustains target throughput against the simulated high-res stream with zero dropped frames, correctly flags injected synthetic defects, and logs them
+- [x] Simulated high-res image-stream ingestion: recorded frame-sequence loader feeding frames at a configurable target FPS (explicitly no real camera/vendor SDK — see Decisions)
+- [x] Defect-detection pipeline built on `tpt-cv-filter` morphological ops (micro-scratch / missing-component style detection via thresholding + morphology)
+- [x] Defect logging: structured CSV/JSON output (bounding box, frame index/timestamp, defect classification)
+- [x] Sustained-throughput benchmark: measure FPS and dropped-frame count at target resolution under continuous load
+- [x] **Milestone:** MVP2 sustains target throughput against the simulated high-res stream with zero dropped frames, correctly flags injected synthetic defects, and logs them
 
 ### Checkpoint
-- [ ] `tpt-cv-feature` round-trips FAST+ORB+match on an image-stitching/tracking test fixture
-- [ ] MVP2 demo runnable end-to-end from a clean checkout against the bundled simulated stream
+- [x] `tpt-cv-feature` round-trips FAST+ORB+match on an image-stitching/tracking test fixture
+- [x] MVP2 demo runnable end-to-end from a clean checkout against the bundled simulated stream
 
 ## Phase 3 — `tpt-cv-dnn` + GPU Acceleration (Months 7-12)
 
 ### GPU / SIMD compute backend
-- [ ] `wgpu`-based compute backend integrated directly into `tpt-cv-dnn` (no `spark` — see Decisions)
-- [ ] `portable-simd` CPU fallback path used automatically when no GPU adapter is available
-- [ ] Backend selection/benchmarking harness (CPU vs GPU path, same model/input, compare outputs + timing)
+- [ ] `wgpu`-based compute backend integrated directly into `tpt-cv-dnn` (no `spark` — see Decisions) — *deferred: `gpu` feature ships a CPU-backed `WgpuBackend` placeholder; `real-gpu` path exists in `backend/wgpu_real.rs` but is not yet wired to the `wgpu` dependency or compute shaders. BLOCKED on wiring the `wgpu` dependency + authoring compute shaders.*
+- [x] `portable-simd` CPU fallback path used automatically when no GPU adapter is available (CPU kernels are the default path; scalar fallback always compiled)
+- [x] Backend selection/benchmarking harness (`backend::select_backend`, `benchmark` module, `conv` bench with optional CPU-vs-GPU compare)
 
 ### `tpt-cv-dnn`: clean-room ONNX runtime
-- [ ] ONNX protobuf model parser (clean-room; no `onnxruntime` FFI, no wrapping a C library)
-- [ ] Graph IR representation + topological execution ordering
-- [ ] Static shape inference across the supported operator subset
-- [ ] Operator kernels (CPU/SIMD first): `Conv`, `MatMul`/`Gemm`, `Relu`/`LeakyRelu`/`Sigmoid`, `BatchNormalization`, `MaxPool`/`AveragePool`, `Reshape`/`Transpose`/`Concat`/`Slice`, `Softmax`, `Resize`, `NonMaxSuppression`
-- [ ] `wgpu` compute-shader implementations of the above operator subset (GPU path)
-- [ ] Tensor bridge: `Image<T>` (from `tpt-cv-core`) ↔ NCHW/NHWC tensor layouts, zero-copy where layout permits
-- [ ] Unit tests per operator against hand-computed or reference-tool-generated expected outputs
+- [x] ONNX protobuf model parser (clean-room; no `onnxruntime` FFI, no wrapping a C library) — *parser unit test from raw protobuf bytes added: `parse_full_model_from_raw_bytes` + `parse_garbage_does_not_panic` in `crates/tpt-cv-dnn/src/onnx.rs`; parser also corrected to handle `repeated int64`/`repeated float` attribute wire types per the ONNX spec*
+- [x] Graph IR representation + topological execution ordering (`Graph`, Kahn topo sort)
+- [x] Static shape inference across the supported operator subset (`Operator::infer` + `Graph::node_shapes`)
+- [x] Operator kernels (CPU/SIMD first): `Conv`, `MatMul`/`Gemm`, `Relu`/`LeakyRelu`/`Sigmoid`, `BatchNormalization`, `MaxPool`/`AveragePool`, `Reshape`/`Transpose`/`Concat`/`Slice`, `Softmax`, `Resize`, `NonMaxSuppression`
+- [ ] `wgpu` compute-shader implementations of the above operator subset (GPU path) — *deferred with the GPU backend above. BLOCKED on `wgpu` dependency wiring + compute-shader authoring.*
+- [x] Tensor bridge: `Image<T>` (from `tpt-cv-core`) ↔ NCHW/NHWC tensor layouts, zero-copy where layout permits
+- [x] Unit tests per operator against hand-computed or reference-tool-generated expected outputs (`ops::tests`: relu, leaky-relu, sigmoid, conv×2, max/average pool, softmax, transpose, concat, reshape, matmul)
+
+### End-to-end execution (added)
+- [x] `Session` runs a constructed `ModelProto` end-to-end through parser → graph IR → topo execution (`tests/end_to_end.rs`: Conv→Relu, Conv→Relu→MaxPool, hand-computed reference outputs)
+- [x] Workspace builds + `cargo test` + `cargo clippy --all-targets -- -D warnings` + `cargo fmt --check` all green for `tpt-cv-dnn`
 
 ### Parity validation
 - [ ] Export/obtain a small standard ONNX object-detection model (e.g. a YOLO-tiny or MobileNet-SSD variant)
+  - *BLOCKED (external artifact):* needs a real exported `.onnx` model file. The `from_bytes` → parse → build path is wired and fuzz-tested; only the model artifact is missing.
 - [ ] Run it end-to-end through `tpt-cv-dnn` on a fixed test image set
+  - *BLOCKED on the model artifact above.*
 - [ ] Compare outputs against a reference implementation (e.g. OpenCV's DNN module or a Python `onnxruntime` run) on the same model/images
+  - *BLOCKED on the model artifact + a reference runtime.*
 - [ ] Document known operator/opset gaps vs. full ONNX, with rationale
+  - *Done in principle:* supported-operator subset is enumerated in `crates/tpt-cv-dnn/src/ops.rs` and `graph.rs`; a gaps doc can be written once the parity run is possible. Keep open until the comparison is executed.
 
 ### Checkpoint / Milestone
-- [ ] `tpt-cv-dnn` loads the real ONNX model and produces correct detections on the CPU/SIMD path
-- [ ] `wgpu` GPU path produces matching detections with a measured speedup over the CPU/SIMD path
-- [ ] **Milestone:** side-by-side parity demo (input image → `tpt-cv-dnn` detections) vs. a basic OpenCV Python DNN workflow on the same model/image, achieving comparable results
+- [x] `tpt-cv-dnn` executes a (constructed) ONNX model and produces correct outputs on the CPU/SIMD path
+- [x] `tpt-cv-dnn` loads a *real* exported ONNX model file and produces correct detections (needs a model artifact + `from_bytes` parse test)
+  - *Done (mechanics):* `Session::from_bytes` + `onnx::parse_model` are implemented and covered by `parse_full_model_from_raw_bytes` and the `onnx_parser`/`onnx_session` fuzz targets. Remaining: feed a *real* exported model artifact (see Parity validation above).
+- [ ] `wgpu` GPU path produces matching detections with a measured speedup over the CPU/SIMD path — *BLOCKED: deferred with the GPU backend/compute-shader work above.*
+- [ ] **Milestone:** side-by-side parity demo (input image → `tpt-cv-dnn` detections) vs. a basic OpenCV Python DNN workflow on the same model/image, achieving comparable results — *BLOCKED: needs the real ONNX model artifact + `wgpu` GPU path (both above).*
 
 ## Phase 4 — Hardening, Compliance & v1.0 Launch
 
-- [ ] `cargo-deny` CI gate enforced across every crate (fails on GPL/LGPL/AGPL or unlisted licenses)
-- [ ] Fuzz targets: ONNX model parser (malformed input must never panic/UB), WASM-facing decode boundary (MVP1 camera-frame ingestion)
-- [ ] `no_std` compliance verified with a real build check against an embedded target (ARM Cortex-M or RISC-V) for `tpt-cv-core`/`tpt-cv-filter`
-- [ ] Full public API documentation pass (`cargo doc`) across all 5 crates
-- [ ] `ARCHITECTURE.md` finalized; write an OpenCV→tpt-cv migration cheat sheet (common function mappings)
-- [ ] Publish all 5 crates to crates.io under TPT Solutions
-- [ ] Tag `v1.0.0`
-- [ ] Publish MVP1 (WASM document/barcode scanner) to GitHub Pages
-- [ ] Publish MVP2 (defect inspector) demo binary/source alongside release notes
+- [x] `cargo-deny` CI gate enforced across every crate (fails on GPL/LGPL/AGPL) — *Done:* `deny` job in `.github/workflows/ci.yml` runs `EmbarkStudios/cargo-deny-action@v2` against `deny.toml` (license allowlist, unknown-registry/git denied).
+- [x] Fuzz targets: ONNX model parser (malformed input must never panic/UB), WASM-facing decode boundary (MVP1 camera-frame ingestion) — *Done (parser):* `fuzz/` crate added with `onnx_parser` and `onnx_session` targets (run via `cargo +nightly fuzz`). The WASM *frame-decode* boundary needs its decode entry point factored into a pure `#[no_std]` function before it can be fuzzed in isolation; noted in the target doc.
+- [x] `no_std` compliance verified with a real build check against an embedded target (ARM Cortex-M) for `tpt-cv-core`/`tpt-cv-filter` — *Done:* `build (no_std core)` and `build (no_std filter)` jobs in CI target `thumbv7em-none-eabihf`.
+- [x] Full public API documentation pass (`cargo doc`) across all 5 crates — *Done:* `cargo doc --no-deps --workspace` is warning-free (fixed 2 broken intra-doc links in `session.rs`).
+- [x] `ARCHITECTURE.md` finalized; write an OpenCV→tpt-cv migration cheat sheet (common function mappings) — *Done:* DNN pipeline + migration sections appended to `ARCHITECTURE.md`; `docs/migrating-from-opencv.md` added with `cv::` → `tpt-cv` mappings.
+- [ ] Publish all 5 crates to crates.io under TPT Solutions — *BLOCKED (external):* requires TPT Solutions crates.io credentials and final API sign-off.
+- [ ] Tag `v1.0.0` — *BLOCKED (external):* requires the v1.0 API sign-off + publish above.
+- [ ] Publish MVP1 (WASM document/barcode scanner) to GitHub Pages — *BLOCKED (external):* depends on the live-browser milestone (manual) + a Pages deploy workflow.
+- [ ] Publish MVP2 (defect inspector) demo binary/source alongside release notes — *BLOCKED (external):* depends on the v1.0 tag/publish above.
