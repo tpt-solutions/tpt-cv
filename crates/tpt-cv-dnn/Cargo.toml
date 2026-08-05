@@ -13,6 +13,10 @@ categories.workspace = true
 [dependencies]
 tpt-cv-core = { workspace = true }
 
+# Optional GPU compute backend (enabled by the `real-gpu` feature).
+wgpu = { version = "0.20", optional = true }
+pollster = { version = "0.3", optional = true }
+
 [features]
 default = ["std", "alloc", "cpu"]
 std = ["tpt-cv-core/std"]
@@ -22,11 +26,10 @@ cpu = []
 portable-simd = ["tpt-cv-core/portable-simd"]
 # GPU compute backend. The `wgpu` implementation lives in `backend/wgpu_real.rs`
 # behind `real-gpu`; enabling `gpu` alone provides a CPU-backed `WgpuBackend`
-# placeholder so the backend-selection API is uniform. To wire a real adapter,
-# add `wgpu` (and `pollster`) to `[dependencies]` and build with
-# `--features real-gpu`.
+# placeholder so the backend-selection API is uniform. `real-gpu` links the
+# `wgpu` dependency and dispatches real compute-shader kernels.
 gpu = ["std"]
-real-gpu = ["gpu"]
+real-gpu = ["gpu", "dep:wgpu", "dep:pollster"]
 
 [dev-dependencies]
 

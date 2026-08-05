@@ -18,8 +18,8 @@ use alloc::vec::Vec;
 
 mod gpu {
     use super::*;
-    use std::cell::RefCell;
     use std::collections::HashMap;
+    use std::sync::Mutex;
 
     /// A compiled compute pipeline plus its bind-group layout, cached by name.
     struct Pipeline {
@@ -31,7 +31,7 @@ mod gpu {
         device: wgpu::Device,
         queue: wgpu::Queue,
         adapter_name: String,
-        cache: RefCell<HashMap<String, Pipeline>>,
+        cache: Mutex<HashMap<String, Pipeline>>,
     }
 
     impl WgpuBackend {
@@ -42,7 +42,7 @@ mod gpu {
                 device,
                 queue,
                 adapter_name,
-                cache: RefCell::new(HashMap::new()),
+                cache: Mutex::new(HashMap::new()),
             })
         }
 
@@ -52,7 +52,7 @@ mod gpu {
         }
 
         async fn init() -> Result<(wgpu::Device, wgpu::Queue, String)> {
-            let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
+            let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::default());
             let adapter = instance
                 .request_adapter(&wgpu::RequestAdapterOptions {
                     compatible_surface: None,
@@ -87,6 +87,17 @@ mod gpu {
             buf
         }
 
+        fn output_buf(&self, numel: usize) -> wgpu::Buffer {
+            self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size: (numel * 4).max(16) as u64,
+                usage: wgpu::BufferUsages::STORAGE
+                    | wgpu::BufferUsages::COPY_DST
+                    | wgpu::BufferUsages::COPY_SRC,
+                mapped_at_creation: false,
+            })
+        }
+
         fn params_buf(&self, params: &[f32]) -> wgpu::Buffer {
             let buf = self.device.create_buffer(&wgpu::BufferDescriptor {
                 label: None,
@@ -108,7 +119,7 @@ mod gpu {
             let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
                 label: None,
                 size,
-                usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::MAP_READ,
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
                 mapped_at_creation: false,
             });
             let mut enc = self
@@ -138,16 +149,18 @@ mod gpu {
             Ok(out)
         }
 
-        fn ensure(&self, name: &str, bindings: u32, wgsl: &'static str) {
-            if self.cache.borrow().contains_key(name) {
+        fn ensure(&self, name: &str, read_only: &[bool], wgsl: &'static str) {
+            if self.cache.lock().unwrap().contains_key(name) {
                 return;
             }
-            let entries: Vec<wgpu::BindGroupLayoutEntry> = (0..bindings)
-                .map(|b| wgpu::BindGroupLayoutEntry {
-                    binding: b,
+            let entries: Vec<wgpu::BindGroupLayoutEntry> = read_only
+                .iter()
+                .enumerate()
+                .map(|(b, ro)| wgpu::BindGroupLayoutEntry {
+                    binding: b as u32,
                     visibility: wgpu::ShaderStages::COMPUTE,
                     ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Storage { read_only: b != 1 },
+                        ty: wgpu::BufferBindingType::Storage { read_only: *ro },
                         has_dynamic_offset: false,
                         min_binding_size: None,
                     },
@@ -176,16 +189,18 @@ mod gpu {
                             push_constant_ranges: &[],
                         },
                     )),
+                    compilation_options: Default::default(),
                     module: &module,
                     entry_point: "main",
                 });
             self.cache
-                .borrow_mut()
+                .lock()
+                .unwrap()
                 .insert(name.to_string(), Pipeline { layout, module });
         }
 
         fn dispatch_cached(&self, name: &str, buffers: &[&wgpu::Buffer], workgroups: u32) {
-            let cache = self.cache.borrow();
+            let cache = self.cache.lock().unwrap();
             let pipeline = cache.get(name).expect("pipeline exists");
             let entries: Vec<wgpu::BindGroupEntry> = buffers
                 .iter()
@@ -374,27 +389,27 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
                     };
                     let params = [mode, alpha];
                     let xb = self.storage_buf(ins[0].data(), false);
-                    let yb = self.storage_buf(&[], true);
+                    let yb = self.output_buf(outs[0].numel());
                     let pb = self.params_buf(&params);
-                    self.ensure("elem", 3, Self::ELEM_WGSL);
+                    self.ensure("elem", &[true, false, true], Self::ELEM_WGSL);
                     self.dispatch_cached(
                         "elem",
                         &[&xb, &yb, &pb],
-                        ((ins[0].numel() + 63) / 64) as u32,
+                        ins[0].numel().div_ceil(64) as u32,
                     );
                     let out = self.readback(&yb, outs[0].numel())?;
                     outs[0].data_mut().copy_from_slice(&out);
                     Ok(())
                 }
                 "MaxPool" | "AveragePool" => {
-                    let (x, y, w, st, pad, oh, ow) = pool_params(graph, i, ins[0]);
+                    let ((n, c, h, w), (kh, kw), st, pad, oh, ow) = pool_params(graph, i, ins[0]);
                     let params = [
-                        x.0 as f32,
-                        x.1 as f32,
-                        x.2 as f32,
-                        x.3 as f32,
-                        y.0 as f32,
-                        y.1 as f32,
+                        n as f32,
+                        c as f32,
+                        h as f32,
+                        w as f32,
+                        kh as f32,
+                        kw as f32,
                         st as f32,
                         pad as f32,
                         if op_type == "MaxPool" { 0.0 } else { 1.0 },
@@ -402,13 +417,13 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
                         ow as f32,
                     ];
                     let xb = self.storage_buf(ins[0].data(), false);
-                    let yb = self.storage_buf(&[], true);
+                    let yb = self.output_buf(outs[0].numel());
                     let pb = self.params_buf(&params);
-                    self.ensure("pool", 3, Self::POOL_WGSL);
+                    self.ensure("pool", &[true, false, true], Self::POOL_WGSL);
                     self.dispatch_cached(
                         "pool",
                         &[&xb, &yb, &pb],
-                        ((outs[0].numel() + 63) / 64) as u32,
+                        outs[0].numel().div_ceil(64) as u32,
                     );
                     let out = self.readback(&yb, outs[0].numel())?;
                     outs[0].data_mut().copy_from_slice(&out);
@@ -420,17 +435,21 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
                     let eps = graph.nodes[i].op.op_epsilon().unwrap_or(1e-5);
                     let params = [c, inner as f32, eps];
                     let xb = self.storage_buf(ins[0].data(), false);
-                    let yb = self.storage_buf(&[], true);
+                    let yb = self.output_buf(outs[0].numel());
                     let pb = self.params_buf(&params);
                     let sb = self.storage_buf(ins[1].data(), false);
                     let bb = self.storage_buf(ins[2].data(), false);
                     let mb = self.storage_buf(ins[3].data(), false);
                     let vb = self.storage_buf(ins[4].data(), false);
-                    self.ensure("bn", 7, Self::BN_WGSL);
+                    self.ensure(
+                        "bn",
+                        &[true, false, true, true, true, true, true],
+                        Self::BN_WGSL,
+                    );
                     self.dispatch_cached(
                         "bn",
                         &[&xb, &yb, &pb, &sb, &bb, &mb, &vb],
-                        ((outs[0].numel() + 63) / 64) as u32,
+                        outs[0].numel().div_ceil(64) as u32,
                     );
                     let out = self.readback(&yb, outs[0].numel())?;
                     outs[0].data_mut().copy_from_slice(&out);
@@ -451,16 +470,16 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
                     let groups = outer * inner;
                     let params = [dim, inner as f32];
                     let xb = self.storage_buf(ins[0].data(), false);
-                    let yb = self.storage_buf(&[], true);
+                    let yb = self.output_buf(outs[0].numel());
                     let pb = self.params_buf(&params);
-                    self.ensure("softmax", 3, Self::SOFTMAX_WGSL);
-                    self.dispatch_cached("softmax", &[&xb, &yb, &pb], ((groups + 63) / 64) as u32);
+                    self.ensure("softmax", &[true, false, true], Self::SOFTMAX_WGSL);
+                    self.dispatch_cached("softmax", &[&xb, &yb, &pb], groups.div_ceil(64) as u32);
                     let out = self.readback(&yb, outs[0].numel())?;
                     outs[0].data_mut().copy_from_slice(&out);
                     Ok(())
                 }
                 "Conv" => {
-                    let (st, pad, cin_g, grp, oh, ow) = conv_params(graph, i, ins[0], outs[0]);
+                    let (st, pad, cin_g, grp, oh, ow) = conv_params(graph, i, ins[0], &outs[0]);
                     let (n, cin, hin, win) = (
                         ins[0].shape()[0],
                         ins[0].shape()[1],
@@ -493,13 +512,13 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
                         vec![0.0; cout]
                     };
                     let bb = self.storage_buf(&bias_data, false);
-                    let yb = self.storage_buf(&[], true);
+                    let yb = self.output_buf(outs[0].numel());
                     let pb = self.params_buf(&params);
-                    self.ensure("conv", 5, Self::CONV_WGSL);
+                    self.ensure("conv", &[true, true, true, false, true], Self::CONV_WGSL);
                     self.dispatch_cached(
                         "conv",
                         &[&xb, &wb, &bb, &yb, &pb],
-                        ((outs[0].numel() + 63) / 64) as u32,
+                        outs[0].numel().div_ceil(64) as u32,
                     );
                     let out = self.readback(&yb, outs[0].numel())?;
                     outs[0].data_mut().copy_from_slice(&out);
@@ -510,13 +529,13 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
                     let params = [m as f32, k as f32, n as f32, batch as f32];
                     let ab = self.storage_buf(ins[0].data(), false);
                     let bb = self.storage_buf(ins[1].data(), false);
-                    let yb = self.storage_buf(&[], true);
+                    let yb = self.output_buf(outs[0].numel());
                     let pb = self.params_buf(&params);
-                    self.ensure("matmul", 4, Self::MATMUL_WGSL);
+                    self.ensure("matmul", &[true, true, false, true], Self::MATMUL_WGSL);
                     self.dispatch_cached(
                         "matmul",
                         &[&ab, &bb, &yb, &pb],
-                        (((batch * m * n) + 63) / 64) as u32,
+                        ((batch * m * n).div_ceil(64)) as u32,
                     );
                     let out = self.readback(&yb, outs[0].numel())?;
                     outs[0].data_mut().copy_from_slice(&out);
@@ -537,6 +556,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
     }
 
+    #[allow(clippy::type_complexity)]
     fn pool_params(
         graph: &Graph,
         i: usize,
@@ -566,7 +586,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         out: &Tensor,
     ) -> (usize, usize, usize, usize, usize, usize) {
         let node = &graph.nodes[i];
-        let (st0, st1) = node.op.op_strides().unwrap_or((1, 1));
+        let (st0, _st1) = node.op.op_strides().unwrap_or((1, 1));
         let grp = node.op.op_group().unwrap_or(1);
         let pad = node.op.op_pads().unwrap_or(0);
         let cin_g = x.shape()[1] / grp;

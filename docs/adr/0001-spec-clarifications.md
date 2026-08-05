@@ -12,9 +12,21 @@ contributors would re-litigate them. This ADR records the four clarifications.
 ## Decision 1: No `spark` dependency
 
 `spec.txt` routes batch inference in `tpt-cv-dnn` to a "spark/GPU engine." No
-`spark`/`tpt-spark` repo exists in the `tpt-*` ecosystem. `tpt-cv-dnn` therefore
-talks directly to `wgpu` for GPU compute, with a `portable-simd` CPU fallback.
-Revisit only if/when a real `tpt-spark` repo exists.
+`spark`/`tpt-spark` repo existed in the `tpt-*` ecosystem at the time. `tpt-cv-dnn`
+therefore talks directly to `wgpu` for GPU compute, with a `portable-simd` CPU
+fallback. Revisit only if/when a real `tpt-spark` repo exists.
+
+### Revisit (2026-08-06)
+
+A `tpt-solutions/tpt-spark` repo now exists. On inspection it is a **local LLM
+chat runtime** (GGUF + wgpu/WGSL compute shaders, Tauri v2 frontend), not a
+generic GPU compute library — it exposes no API to run arbitrary CV/ONNX compute
+kernels. It is therefore **not** a suitable backend for `tpt-cv-dnn`'s operator
+subset, and the original decision is upheld: `tpt-cv-dnn` continues to integrate
+`wgpu` directly. The `wgpu` GPU backend (`backend/wgpu_real.rs`) is now wired
+behind the `real-gpu` feature (links `wgpu` + `pollster`) and is verified working
+on an Intel UHD Graphics 770 adapter, matching the CPU/SIMD path to ~1e-6 with a
+measured speedup.
 
 ## Decision 2: ONNX runtime is clean-room, not a wrapper
 

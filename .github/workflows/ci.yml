@@ -42,6 +42,12 @@ jobs:
       - name: build (no_std filter)
         run: cargo build -p tpt-cv-filter --no-default-features --target thumbv7em-none-eabihf
 
+      # Compiles the real wgpu GPU backend so it cannot bit-rot. Running the
+      # GPU kernels themselves needs a physical adapter, so the actual
+      # execution/parity tests are run locally, not here.
+      - name: build (real-gpu, compile-check only)
+        run: cargo build -p tpt-cv-dnn --features real-gpu
+
   deny:
     name: cargo-deny
     runs-on: ubuntu-latest

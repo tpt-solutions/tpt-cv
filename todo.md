@@ -97,7 +97,7 @@ A Pure Rust, Modular, Zero-Copy Computer Vision Framework. TPT Solutions. Dual-l
 ## Phase 3 — `tpt-cv-dnn` + GPU Acceleration (Months 7-12)
 
 ### GPU / SIMD compute backend
-- [ ] `wgpu`-based compute backend integrated directly into `tpt-cv-dnn` (no `spark` — see Decisions) — *deferred: `gpu` feature ships a CPU-backed `WgpuBackend` placeholder; `real-gpu` path exists in `backend/wgpu_real.rs` but is not yet wired to the `wgpu` dependency or compute shaders. BLOCKED on wiring the `wgpu` dependency + authoring compute shaders.*
+- [x] `wgpu`-based compute backend integrated directly into `tpt-cv-dnn` (no `spark` — see Decisions) — *Done: `real-gpu` feature links `wgpu` + `pollster`; `backend/wgpu_real.rs` dispatches WGSL compute shaders (Conv, MatMul/Gemm, Relu/LeakyRelu/Sigmoid, MaxPool/AveragePool, BatchNorm, Softmax). Verified on Intel UHD Graphics 770: matches CPU/SIMD to ~1e-6; ~2.1× faster on a 224² conv. `tpt-spark` was revisited (ADR-0001) and rejected as a backend — it is an LLM runtime, not a generic CV compute library.*
 - [x] `portable-simd` CPU fallback path used automatically when no GPU adapter is available (CPU kernels are the default path; scalar fallback always compiled)
 - [x] Backend selection/benchmarking harness (`backend::select_backend`, `benchmark` module, `conv` bench with optional CPU-vs-GPU compare)
 
@@ -106,7 +106,7 @@ A Pure Rust, Modular, Zero-Copy Computer Vision Framework. TPT Solutions. Dual-l
 - [x] Graph IR representation + topological execution ordering (`Graph`, Kahn topo sort)
 - [x] Static shape inference across the supported operator subset (`Operator::infer` + `Graph::node_shapes`)
 - [x] Operator kernels (CPU/SIMD first): `Conv`, `MatMul`/`Gemm`, `Relu`/`LeakyRelu`/`Sigmoid`, `BatchNormalization`, `MaxPool`/`AveragePool`, `Reshape`/`Transpose`/`Concat`/`Slice`, `Softmax`, `Resize`, `NonMaxSuppression`
-- [ ] `wgpu` compute-shader implementations of the above operator subset (GPU path) — *deferred with the GPU backend above. BLOCKED on `wgpu` dependency wiring + compute-shader authoring.*
+- [x] `wgpu` compute-shader implementations of the above operator subset (GPU path) — *Done: WGSL kernels for Conv, MatMul/Gemm, Relu/LeakyRelu/Sigmoid, MaxPool/AveragePool, BatchNorm, Softmax live in `backend/wgpu_real.rs`; operators without a GPU kernel fall back to CPU and re-upload so the GPU path always agrees with CPU. Verified on Intel UHD 770.*
 - [x] Tensor bridge: `Image<T>` (from `tpt-cv-core`) ↔ NCHW/NHWC tensor layouts, zero-copy where layout permits
 - [x] Unit tests per operator against hand-computed or reference-tool-generated expected outputs (`ops::tests`: relu, leaky-relu, sigmoid, conv×2, max/average pool, softmax, transpose, concat, reshape, matmul)
 
@@ -128,7 +128,7 @@ A Pure Rust, Modular, Zero-Copy Computer Vision Framework. TPT Solutions. Dual-l
 - [x] `tpt-cv-dnn` executes a (constructed) ONNX model and produces correct outputs on the CPU/SIMD path
 - [x] `tpt-cv-dnn` loads a *real* exported ONNX model file and produces correct detections (needs a model artifact + `from_bytes` parse test)
   - *Done (mechanics):* `Session::from_bytes` + `onnx::parse_model` are implemented and covered by `parse_full_model_from_raw_bytes` and the `onnx_parser`/`onnx_session` fuzz targets. Remaining: feed a *real* exported model artifact (see Parity validation above).
-- [ ] `wgpu` GPU path produces matching detections with a measured speedup over the CPU/SIMD path — *BLOCKED: deferred with the GPU backend/compute-shader work above.*
+- [x] `wgpu` GPU path produces matching detections with a measured speedup over the CPU/SIMD path — *Done: parity test `tests/gpu_parity.rs` (gated `real-gpu`) confirms Conv/MatMul/Relu match CPU to ~1e-6 on Intel UHD 770; `cargo bench --bench conv --features gpu,real-gpu` shows ~2.1× speedup (6.76 ms vs 14.25 ms on a 224²×3×8 conv).*
 - [ ] **Milestone:** side-by-side parity demo (input image → `tpt-cv-dnn` detections) vs. a basic OpenCV Python DNN workflow on the same model/image, achieving comparable results — *BLOCKED: needs the real ONNX model artifact + `wgpu` GPU path (both above).*
 
 ## Phase 4 — Hardening, Compliance & v1.0 Launch

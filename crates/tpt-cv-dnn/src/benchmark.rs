@@ -7,8 +7,6 @@ use crate::backend::{Backend, CpuBackend, WgpuBackend};
 #[cfg(feature = "gpu")]
 use crate::graph::{Graph, GraphNode};
 #[cfg(feature = "gpu")]
-use crate::ops::Operator;
-#[cfg(feature = "gpu")]
 use crate::tensor::Tensor;
 
 /// Result of comparing CPU and GPU execution of the same graph.
