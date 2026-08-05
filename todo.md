@@ -15,50 +15,50 @@ A Pure Rust, Modular, Zero-Copy Computer Vision Framework. TPT Solutions. Dual-l
 
 ## Phase 0 — Foundations (Repo, Licensing, Scaffolding)
 
-- [ ] Create `tpt-cv` monorepo, `git init`
-- [ ] Cargo workspace root (`Cargo.toml`, `resolver = "2"`, `crates/` members: `tpt-cv-core`, `tpt-cv-filter`, `tpt-cv-feature`, `tpt-cv-geo`, `tpt-cv-dnn`)
-- [ ] Set `workspace.package`: `license = "MIT OR Apache-2.0"`, `authors = ["TPT Solutions"]`, `repository = "https://github.com/tpt-solutions/tpt-cv"`
-- [ ] Add `LICENSE-MIT` and `LICENSE-APACHE` (dual license, copyright TPT Solutions), SPDX headers on all source files
-- [ ] Add `README.md`, `CLAUDE.md`, `AGENTS.md`, `ARCHITECTURE.md`, `CHANGELOG.md`
-- [ ] Add `.gitignore` (target/, Cargo.lock policy for lib crates, wasm build artifacts)
-- [ ] Add `.github/` CI workflow: `cargo build`/`test`/`fmt --check`/`clippy`, plus a `wasm32-unknown-unknown` target check and a `no_std` build check for `tpt-cv-core`/`tpt-cv-filter`
-- [ ] Add `deny.toml` (cargo-deny): license allowlist MIT/Apache-2.0/BSD-family only, hard-block GPL/LGPL/AGPL
-- [ ] Add `rustfmt.toml`, `clippy.toml`
-- [ ] Write an ADR/decisions doc capturing the four spec.txt clarifications above
-- [ ] **Milestone:** `cargo build` succeeds on the empty workspace skeleton on native, `cargo build --target wasm32-unknown-unknown` succeeds, and `cargo build --no-default-features` (no_std path) succeeds for `tpt-cv-core`
+- [x] Create `tpt-cv` monorepo, `git init`
+- [x] Cargo workspace root (`Cargo.toml`, `resolver = "2"`, `crates/` members: `tpt-cv-core`, `tpt-cv-filter`, `tpt-cv-feature`, `tpt-cv-geo`, `tpt-cv-dnn`)
+- [x] Set `workspace.package`: `license = "MIT OR Apache-2.0"`, `authors = ["TPT Solutions"]`, `repository = "https://github.com/tpt-solutions/tpt-cv"`
+- [x] Add `LICENSE-MIT` and `LICENSE-APACHE` (dual license, copyright TPT Solutions), SPDX headers on all source files
+- [x] Add `README.md`, `CLAUDE.md`, `AGENTS.md`, `ARCHITECTURE.md`, `CHANGELOG.md`
+- [x] Add `.gitignore` (target/, Cargo.lock policy for lib crates, wasm build artifacts)
+- [x] Add `.github/` CI workflow: `cargo build`/`test`/`fmt --check`/`clippy`, plus a `wasm32-unknown-unknown` target check and a `no_std` build check for `tpt-cv-core`/`tpt-cv-filter`
+- [x] Add `deny.toml` (cargo-deny): license allowlist MIT/Apache-2.0/BSD-family only, hard-block GPL/LGPL/AGPL
+- [x] Add `rustfmt.toml`, `clippy.toml`
+- [x] Write an ADR/decisions doc capturing the four spec.txt clarifications above
+- [x] **Milestone:** `cargo build` succeeds on the empty workspace skeleton on native, `cargo build --target wasm32-unknown-unknown` succeeds, and `cargo build --no-default-features` (no_std path) succeeds for `tpt-cv-core`
 
 ## Phase 1 — `tpt-cv-core` + `tpt-cv-filter` + MVP1: Web-Native Document & Barcode Scanner (Months 1-3)
 
 ### `tpt-cv-core`
-- [ ] `Image<T>` struct: contiguous zero-copy buffer over `&[T]`/`&mut [T]`, generic over 8-bit/16-bit/32-bit-float samples, multi-channel (1/3/4 channel) layouts
-- [ ] Stride/row-pitch handling for sub-image views without copying
-- [ ] Color space conversions: RGB↔BGR, RGB↔Grayscale, RGB↔HSV, RGB↔YUV — in-place where element sizes allow
-- [ ] Pixel-wise arithmetic: add/sub/mul/blend/clamp, saturating vs wrapping variants
-- [ ] `no_std` feature gate (core math has zero `alloc` dependency in the `no_std` path)
-- [ ] Unit tests + round-trip property tests for every color conversion (RGB→X→RGB within tolerance)
-- [ ] `#[no_std]` build check wired into CI (from Phase 0)
+- [x] `Image<T>` struct: contiguous zero-copy buffer over `&[T]`/`&mut [T]`, generic over 8-bit/16-bit/32-bit-float samples, multi-channel (1/3/4 channel) layouts
+- [x] Stride/row-pitch handling for sub-image views without copying
+- [x] Color space conversions: RGB↔BGR, RGB↔Grayscale, RGB↔HSV, RGB↔YUV — in-place where element sizes allow
+- [x] Pixel-wise arithmetic: add/sub/mul/blend/clamp, saturating vs wrapping variants
+- [x] `no_std` feature gate (core math has zero `alloc` dependency in the `no_std` path)
+- [x] Unit tests + round-trip property tests for every color conversion (RGB→X→RGB within tolerance)
+- [x] `#[no_std]` build check wired into CI (from Phase 0)
 
 ### `tpt-cv-filter`
-- [ ] Separable 2D convolution engine (horizontal/vertical pass split)
-- [ ] Gaussian blur (arbitrary sigma/kernel size)
-- [ ] Sobel and Scharr gradient filters
-- [ ] Canny edge detector (gradient + non-max suppression + hysteresis thresholding)
-- [ ] Morphological ops: dilate, erode, open, close (arbitrary structuring element)
-- [ ] `portable-simd` vectorized inner loop for convolution, gated behind a nightly feature with a scalar fallback for stable
-- [ ] Benchmarks: SIMD vs scalar convolution throughput on representative image sizes
-- [ ] Unit tests against known-good reference outputs (e.g. hand-computed small-kernel cases)
+- [x] Separable 2D convolution engine (horizontal/vertical pass split)
+- [x] Gaussian blur (arbitrary sigma/kernel size)
+- [x] Sobel and Scharr gradient filters
+- [x] Canny edge detector (gradient + non-max suppression + hysteresis thresholding)
+- [x] Morphological ops: dilate, erode, open, close (arbitrary structuring element)
+- [x] `portable-simd` vectorized inner loop for convolution, gated behind a nightly feature with a scalar fallback for stable
+- [x] Benchmarks: SIMD vs scalar convolution throughput on representative image sizes
+- [x] Unit tests against known-good reference outputs (e.g. hand-computed small-kernel cases)
 
 ### `tpt-cv-geo` (partial — perspective warp only, full module in Phase 2)
-- [ ] Homography estimation from 4 point correspondences (document quad → rectangle)
-- [ ] Perspective transform application (warp an `Image<T>` through a homography, bilinear sampling)
-- [ ] Unit tests: warp a known synthetic quad and verify output rectangle pixel-for-pixel within tolerance
+- [x] Homography estimation from 4 point correspondences (document quad → rectangle)
+- [x] Perspective transform application (warp an `Image<T>` through a homography, bilinear sampling)
+- [x] Unit tests: warp a known synthetic quad and verify output rectangle pixel-for-pixel within tolerance
 
 ### MVP1 — `demos/document-scanner-wasm`
-- [ ] `wasm-bindgen` bindings exposing `Image<T>` buffers and the filter/geo pipeline to JS with zero-copy memory (shared `ArrayBuffer`/`Uint8ClampedArray` views into wasm linear memory)
-- [ ] Thin HTML/Canvas/JS capture harness: `getUserMedia` → `<video>` → `<canvas>` frame grab → wasm memory (no framework required)
-- [ ] Real-time document pipeline: grayscale → Gaussian blur → Canny → largest-quadrilateral contour approximation → perspective warp
-- [ ] Barcode decode integration: `rxing` (1D symbologies + QR fallback) and/or `rqrr` (QR-focused), wired as a demo-only dependency, not in `tpt-cv-core`/`-filter`/`-geo`
-- [ ] Live overlay: draw detected document edges and decoded barcode payload over the video feed
+- [x] `wasm-bindgen` bindings exposing `Image<T>` buffers and the filter/geo pipeline to JS with zero-copy memory (shared `ArrayBuffer`/`Uint8ClampedArray` views into wasm linear memory)
+- [x] Thin HTML/Canvas/JS capture harness: `getUserMedia` → `<video>` → `<canvas>` frame grab → wasm memory (no framework required)
+- [x] Real-time document pipeline: grayscale → Gaussian blur → Canny → largest-quadrilateral contour approximation → perspective warp
+- [x] Barcode decode integration: `rxing` (1D symbologies + QR fallback) and/or `rqrr` (QR-focused), wired as a demo-only dependency, not in `tpt-cv-core`/`-filter`/`-geo`
+- [x] Live overlay: draw detected document edges and decoded barcode payload over the video feed
 - [ ] **Milestone:** MVP1 runs live in a real browser (Chrome/Firefox) against an actual camera — detects and highlights document edges in real time, flattens on tap, decodes a printed barcode, with no dropped frames / no GC-pause stutter at target resolution
 
 ### Checkpoint
@@ -68,11 +68,11 @@ A Pure Rust, Modular, Zero-Copy Computer Vision Framework. TPT Solutions. Dual-l
 ## Phase 2 — `tpt-cv-feature` + `tpt-cv-geo` (full) + MVP2: High-Throughput Edge Defect Inspector (Months 4-6)
 
 ### `tpt-cv-feature`
-- [ ] FAST corner detector (configurable threshold, non-max suppression)
-- [ ] ORB descriptor: BRIEF binary descriptor + orientation (intensity centroid) compensation
-- [ ] Brute-force matcher (Hamming distance) with ratio test
+- [x] FAST corner detector (configurable threshold, non-max suppression)
+- [x] ORB descriptor: BRIEF binary descriptor + orientation (intensity centroid) compensation
+- [x] Brute-force matcher (Hamming distance) with ratio test
 - [ ] (Stretch) approximate/FLANN-equivalent matcher for larger descriptor sets
-- [ ] Unit tests: detect+describe+match on a synthetic image pair with a known transform (rotation/translation), verify match count/accuracy
+- [x] Unit tests: detect+describe+match on a synthetic image pair with a known transform (rotation/translation), verify match count/accuracy
 
 ### `tpt-cv-geo` (full)
 - [ ] Pinhole camera model: intrinsic matrix, extrinsic pose representation

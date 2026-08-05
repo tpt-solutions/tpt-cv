@@ -1,0 +1,27 @@
+[package]
+name = "tpt-cv-filter"
+description = "Convolutions, blurs, edge detection, and morphological ops"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+tpt-cv-core = { workspace = true, default-features = false }
+
+[features]
+default = ["std", "alloc"]
+std = ["tpt-cv-core/std"]
+alloc = ["tpt-cv-core/alloc"]
+# Nightly-only. See tpt-cv-core::portable-simd.
+portable-simd = ["tpt-cv-core/portable-simd"]
+
+[dev-dependencies]
+
+[[bench]]
+name = "conv"
+harness = false

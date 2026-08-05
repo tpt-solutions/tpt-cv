@@ -1,0 +1,23 @@
+[package]
+name = "tpt-cv-core"
+description = "Zero-copy image buffers, color spaces, and pixel math (no_std)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+
+[features]
+default = ["std", "alloc"]
+std = []
+alloc = []
+# Nightly-only. When enabled, core inner loops are vectorized. There is always
+# a scalar fallback used when this feature is off.
+portable-simd = []
+
+[dev-dependencies]

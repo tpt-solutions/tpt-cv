@@ -1,0 +1,16 @@
+[package]
+name = "defect-inspector"
+description = "MVP2: high-throughput edge defect inspector over a simulated stream"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+tpt-cv-core = { workspace = true }
+tpt-cv-filter = { workspace = true }
+
+[dev-dependencies]

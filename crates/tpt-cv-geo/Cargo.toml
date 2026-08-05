@@ -1,0 +1,21 @@
+[package]
+name = "tpt-cv-geo"
+description = "Camera calibration, homography, and epipolar geometry"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+tpt-cv-core = { workspace = true }
+
+[features]
+default = ["std"]
+std = ["tpt-cv-core/std"]
+alloc = ["tpt-cv-core/alloc"]
+
+[dev-dependencies]

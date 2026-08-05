@@ -1,0 +1,48 @@
+# ADR 0001 — spec.txt Clarifications
+
+- **Status:** Accepted
+- **Date:** 2026-08-04
+- **Related:** `todo.md` (Decisions section)
+
+## Context
+
+`spec.txt` left several points ambiguous or aspirational. Without resolution,
+contributors would re-litigate them. This ADR records the four clarifications.
+
+## Decision 1: No `spark` dependency
+
+`spec.txt` routes batch inference in `tpt-cv-dnn` to a "spark/GPU engine." No
+`spark`/`tpt-spark` repo exists in the `tpt-*` ecosystem. `tpt-cv-dnn` therefore
+talks directly to `wgpu` for GPU compute, with a `portable-simd` CPU fallback.
+Revisit only if/when a real `tpt-spark` repo exists.
+
+## Decision 2: ONNX runtime is clean-room, not a wrapper
+
+Despite spec.txt's "wrapper" wording, `tpt-cv-dnn` implements its own ONNX graph
+parser and operator kernels from scratch, consistent with the project's no-FFI /
+rewrite philosophy. Scoped to a pragmatic operator subset sufficient for common
+detection/segmentation model parity, not the full ONNX opset.
+
+## Decision 3: Peripheral dependencies allowed outside the 5 published crates
+
+The clean-room, zero-GPL rule targets core CV algorithms (filters, features,
+geometry, DNN math). Demo apps may depend on vetted pure-Rust MIT/Apache crates for
+peripheral concerns: `image` (PNG/JPEG codec for fixtures/demo I/O), `rxing`/`rqrr`
+(barcode symbology decode for MVP1). These stay demo-only dependencies and are never
+added to `tpt-cv-core`/`-filter`/`-feature`/`-geo`/`-dnn`.
+
+## Decision 4: MVP2 uses a simulated camera feed
+
+Real industrial camera interfaces (GenICam/GigE Vision) are proprietary C SDKs,
+conflicting with the zero-FFI principle. MVP2 runs against recorded high-resolution
+image sequences fed at a target FPS. Real vendor/hardware SDK integration is out of
+scope.
+
+## Consequences
+
+- `tpt-cv-dnn` owns a `wgpu` integration layer; dependency graph is cleaner.
+- ONNX support is a pragmatic subset; parity is validated against a reference
+  implementation and gaps are documented.
+- Demo crates may add peripheral dependencies without touching published crates.
+- MVP2 hardware integration can be added later behind a trait without breaking the
+  demo pipeline.

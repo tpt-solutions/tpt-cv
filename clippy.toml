@@ -1,0 +1,3 @@
+# clippy configuration
+# CI runs `cargo clippy --workspace --all-targets -- -D warnings`. This file
+# holds lint-specific tuning that shouldn't go into CI flags.

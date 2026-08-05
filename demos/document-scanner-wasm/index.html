@@ -1,0 +1,387 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>tpt-cv Document Scanner</title>
+    <style>
+        * {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+        }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            background: #1a1a2e;
+            color: #eee;
+            min-height: 100vh;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            padding: 20px;
+        }
+        h1 {
+            margin-bottom: 20px;
+            font-size: 1.8rem;
+            color: #00d4aa;
+        }
+        .container {
+            display: flex;
+            gap: 20px;
+            flex-wrap: wrap;
+            justify-content: center;
+            max-width: 1200px;
+            width: 100%;
+        }
+        .panel {
+            background: #16213e;
+            border-radius: 12px;
+            padding: 16px;
+            box-shadow: 0 4px 20px rgba(0,0,0,0.3);
+        }
+        .panel h2 {
+            font-size: 1.1rem;
+            margin-bottom: 12px;
+            color: #00d4aa;
+            border-bottom: 1px solid #0f3460;
+            padding-bottom: 8px;
+        }
+        video, canvas {
+            display: block;
+            max-width: 100%;
+            border-radius: 8px;
+            background: #0f0f23;
+        }
+        .controls {
+            margin-top: 16px;
+            display: flex;
+            gap: 12px;
+            flex-wrap: wrap;
+        }
+        button {
+            background: #00d4aa;
+            border: none;
+            color: #1a1a2e;
+            padding: 10px 20px;
+            border-radius: 6px;
+            font-weight: 600;
+            cursor: pointer;
+            transition: background 0.2s, transform 0.1s;
+        }
+        button:hover:not(:disabled) {
+            background: #00ffcc;
+        }
+        button:active:not(:disabled) {
+            transform: scale(0.98);
+        }
+        button:disabled {
+            background: #0f3460;
+            color: #666;
+            cursor: not-allowed;
+        }
+        .status {
+            margin-top: 12px;
+            padding: 10px;
+            background: #0f3460;
+            border-radius: 6px;
+            font-family: monospace;
+            font-size: 0.85rem;
+            min-height: 40px;
+        }
+        .barcode-result {
+            margin-top: 12px;
+            padding: 12px;
+            background: #0f3460;
+            border-radius: 6px;
+            font-family: monospace;
+            font-size: 0.85rem;
+            word-break: break-all;
+        }
+        .barcode-result.empty {
+            color: #666;
+        }
+        .warped-container {
+            margin-top: 16px;
+        }
+        .warped-container img {
+            max-width: 100%;
+            border-radius: 8px;
+            border: 2px solid #00d4aa;
+        }
+        .hidden {
+            display: none !important;
+        }
+        .fps-counter {
+            position: fixed;
+            top: 20px;
+            right: 20px;
+            background: rgba(0, 212, 170, 0.2);
+            border: 1px solid #00d4aa;
+            padding: 8px 12px;
+            border-radius: 6px;
+            font-family: monospace;
+            font-size: 0.9rem;
+        }
+    </style>
+</head>
+<body>
+    <div class="fps-counter">FPS: <span id="fps">--</span></div>
+    
+    <h1>📄 tpt-cv Document Scanner</h1>
+    
+    <div class="container">
+        <div class="panel" style="flex: 1; min-width: 320px;">
+            <h2>📷 Camera Feed</h2>
+            <video id="video" autoplay playsinline muted style="width: 100%;"></video>
+            <canvas id="overlay" class="hidden"></canvas>
+            <div class="controls">
+                <button id="startBtn">Start Camera</button>
+                <button id="captureBtn" class="hidden">Capture & Flatten</button>
+                <button id="decodeBtn" class="hidden">Decode Barcodes</button>
+            </div>
+            <div class="status" id="status">Click "Start Camera" to begin</div>
+        </div>
+        
+        <div class="panel" style="flex: 1; min-width: 320px;">
+            <h2>📐 Warped Document</h2>
+            <div class="warped-container">
+                <canvas id="warpedCanvas" class="hidden"></canvas>
+                <p id="warpedPlaceholder" style="color: #666; text-align: center; padding: 40px;">Captured document will appear here</p>
+            </div>
+            <div class="barcode-result empty" id="barcodeResult">No barcodes detected</div>
+        </div>
+    </div>
+
+    <script type="module">
+        import init, { process_frame, decode_barcodes } from './pkg/document_scanner_wasm.js';
+        
+        const video = document.getElementById('video');
+        const overlay = document.getElementById('overlay');
+        const overlayCtx = overlay.getContext('2d');
+        const warpedCanvas = document.getElementById('warpedCanvas');
+        const warpedCtx = warpedCanvas.getContext('2d');
+        const startBtn = document.getElementById('startBtn');
+        const captureBtn = document.getElementById('captureBtn');
+        const decodeBtn = document.getElementById('decodeBtn');
+        const status = document.getElementById('status');
+        const barcodeResult = document.getElementById('barcodeResult');
+        const warpedPlaceholder = document.getElementById('warpedPlaceholder');
+        const fpsEl = document.getElementById('fps');
+        
+        let stream = null;
+        let animationId = null;
+        let lastFrameTime = performance.now();
+        let frameCount = 0;
+        let lastFpsUpdate = performance.now();
+        let lastProcessedFrame = null;
+        let isProcessing = false;
+        
+        async function initWasm() {
+            try {
+                await init();
+                status.textContent = 'WASM module loaded. Ready to start camera.';
+            } catch (e) {
+                status.textContent = 'Failed to load WASM: ' + e.message;
+                console.error(e);
+            }
+        }
+        
+        async function startCamera() {
+            try {
+                stream = await navigator.mediaDevices.getUserMedia({
+                    video: { facingMode: 'environment', width: { ideal: 1280 }, height: { ideal: 720 } }
+                });
+                video.srcObject = stream;
+                await video.play();
+                
+                overlay.width = video.videoWidth;
+                overlay.height = video.videoHeight;
+                overlay.style.width = video.videoWidth + 'px';
+                overlay.style.height = video.videoHeight + 'px';
+                overlay.classList.remove('hidden');
+                
+                startBtn.classList.add('hidden');
+                captureBtn.classList.remove('hidden');
+                decodeBtn.classList.remove('hidden');
+                status.textContent = 'Camera running. Point at a document.';
+                
+                processLoop();
+            } catch (e) {
+                status.textContent = 'Camera error: ' + e.message;
+                console.error(e);
+            }
+        }
+        
+        function processLoop() {
+            if (!stream) return;
+            
+            const now = performance.now();
+            frameCount++;
+            
+            if (now - lastFpsUpdate >= 1000) {
+                fpsEl.textContent = frameCount;
+                frameCount = 0;
+                lastFpsUpdate = now;
+            }
+            
+            if (!isProcessing && video.readyState === video.HAVE_ENOUGH_DATA) {
+                processFrame();
+            }
+            
+            animationId = requestAnimationFrame(processLoop);
+        }
+        
+        async function processFrame() {
+            if (isProcessing) return;
+            isProcessing = true;
+            
+            const tempCanvas = document.createElement('canvas');
+            tempCanvas.width = video.videoWidth;
+            tempCanvas.height = video.videoHeight;
+            const tempCtx = tempCanvas.getContext('2d');
+            tempCtx.drawImage(video, 0, 0);
+            
+            const imageData = tempCtx.getImageData(0, 0, tempCanvas.width, tempCanvas.height);
+            lastProcessedFrame = imageData.data;
+            
+            try {
+                const result = await process_frame(new Uint8ClampedArray(imageData.data), tempCanvas.width, tempCanvas.height);
+                const data = JSON.parse(result);
+                
+                drawOverlay(data);
+                
+                if (data.found) {
+                    status.textContent = 'Document detected! Click "Capture & Flatten" to flatten.';
+                    captureBtn.disabled = false;
+                } else {
+                    status.textContent = 'Searching for document...';
+                    captureBtn.disabled = true;
+                }
+            } catch (e) {
+                console.error('Processing error:', e);
+                status.textContent = 'Processing error: ' + e.message;
+            }
+            
+            isProcessing = false;
+        }
+        
+        function drawOverlay(data) {
+            overlayCtx.clearRect(0, 0, overlay.width, overlay.height);
+            
+            if (data.found && data.corners.length === 4) {
+                overlayCtx.strokeStyle = '#00d4aa';
+                overlayCtx.lineWidth = 3;
+                overlayCtx.beginPath();
+                overlayCtx.moveTo(data.corners[0].x, data.corners[0].y);
+                for (let i = 1; i < 4; i++) {
+                    overlayCtx.lineTo(data.corners[i].x, data.corners[i].y);
+                }
+                overlayCtx.closePath();
+                overlayCtx.stroke();
+                
+                // Draw corner points
+                overlayCtx.fillStyle = '#00d4aa';
+                for (const corner of data.corners) {
+                    overlayCtx.beginPath();
+                    overlayCtx.arc(corner.x, corner.y, 8, 0, Math.PI * 2);
+                    overlayCtx.fill();
+                }
+            }
+        }
+        
+        async function captureAndFlatten() {
+            if (!lastProcessedFrame) return;
+            
+            status.textContent = 'Flattening document...';
+            captureBtn.disabled = true;
+            
+            try {
+                const result = await process_frame(
+                    new Uint8ClampedArray(lastProcessedFrame),
+                    video.videoWidth,
+                    video.videoHeight
+                );
+                const data = JSON.parse(result);
+                
+                if (data.found && data.warped) {
+                    const { width, height, data: warpedData } = data.warped;
+                    warpedCanvas.width = width;
+                    warpedCanvas.height = height;
+                    warpedCanvas.classList.remove('hidden');
+                    warpedPlaceholder.classList.add('hidden');
+                    
+                    const imageData = warpedCtx.createImageData(width, height);
+                    imageData.data.set(warpedData);
+                    warpedCtx.putImageData(imageData, 0, 0);
+                    
+                    status.textContent = `Document flattened: ${width}×${height}`;
+                } else {
+                    status.textContent = 'Failed to flatten document';
+                }
+            } catch (e) {
+                console.error('Flatten error:', e);
+                status.textContent = 'Flatten error: ' + e.message;
+            }
+            
+            captureBtn.disabled = false;
+        }
+        
+        async function decodeBarcodes() {
+            if (!lastProcessedFrame) return;
+            
+            status.textContent = 'Decoding barcodes...';
+            decodeBtn.disabled = true;
+            barcodeResult.textContent = 'Scanning...';
+            barcodeResult.classList.remove('empty');
+            
+            try {
+                // Convert to grayscale for barcode decoding
+                const tempCanvas = document.createElement('canvas');
+                tempCanvas.width = video.videoWidth;
+                tempCanvas.height = video.videoHeight;
+                const tempCtx = tempCanvas.getContext('2d');
+                tempCtx.putImageData(new ImageData(new Uint8ClampedArray(lastProcessedFrame), video.videoWidth, video.videoHeight), 0, 0);
+                
+                const grayCanvas = document.createElement('canvas');
+                grayCanvas.width = video.videoWidth;
+                grayCanvas.height = video.videoHeight;
+                const grayCtx = grayCanvas.getContext('2d');
+                grayCtx.drawImage(tempCanvas, 0, 0);
+                const grayData = grayCtx.getImageData(0, 0, grayCanvas.width, grayCanvas.height);
+                
+                // Convert to grayscale
+                const grayOnly = new Uint8Array(grayCanvas.width * grayCanvas.height);
+                for (let i = 0, j = 0; i < grayData.data.length; i += 4, j++) {
+                    const r = grayData.data[i];
+                    const g = grayData.data[i + 1];
+                    const b = grayData.data[i + 2];
+                    grayOnly[j] = Math.round(0.299 * r + 0.587 * g + 0.114 * b);
+                }
+                
+                const result = await decode_barcodes(grayOnly, grayCanvas.width, grayCanvas.height);
+                const data = JSON.parse(result);
+                
+                if (data.barcodes && data.barcodes.length > 0) {
+                    barcodeResult.textContent = data.barcodes.map(b => b.text || b.format + ': ' + b.raw).join('\n\n');
+                } else {
+                    barcodeResult.textContent = 'No barcodes detected';
+                    barcodeResult.classList.add('empty');
+                }
+            } catch (e) {
+                console.error('Barcode decode error:', e);
+                barcodeResult.textContent = 'Decode error: ' + e.message;
+                barcodeResult.classList.remove('empty');
+            }
+            
+            decodeBtn.disabled = false;
+            status.textContent = 'Ready';
+        }
+        
+        startBtn.addEventListener('click', startCamera);
+        captureBtn.addEventListener('click', captureAndFlatten);
+        decodeBtn.addEventListener('click', decodeBarcodes);
+        
+        initWasm();
+    </script>
+</body>
+</html>

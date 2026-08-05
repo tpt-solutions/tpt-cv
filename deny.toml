@@ -1,0 +1,35 @@
+# Add a deny.toml configuration for cargo-deny.
+# Allow the MIT/Apache-2.0/BSD/Zlib family; hard-block GPL/LGPL/AGPL.
+
+[graph]
+exclude-dev = true
+
+[licenses]
+# Anything not on the allow list is denied, so GPL/LGPL/AGPL and copyleft are
+# hard-blocked by construction.
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "Zlib",
+    "ISC",
+    "CC0-1.0",
+    "Unicode-3.0",
+    "Unicode-DFS-2016",
+]
+confidence-threshold = 0.8
+unused-allowed-license = "warn"
+
+[advisories]
+yanked = "warn"
+unmaintained = "workspace"
+unused-ignored-advisory = "warn"
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

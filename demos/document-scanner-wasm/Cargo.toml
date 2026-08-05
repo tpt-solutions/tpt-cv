@@ -1,0 +1,28 @@
+[package]
+name = "document-scanner-wasm"
+description = "MVP1: web-native real-time document & barcode scanner (WASM)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+tpt-cv-core = { workspace = true }
+tpt-cv-filter = { workspace = true }
+tpt-cv-geo = { workspace = true }
+wasm-bindgen = "0.2"
+rxing = { version = "0.2", features = ["image"] }
+serde_json = "1.0"
+console_error_panic_hook = { version = "0.1", optional = true }
+
+[features]
+default = []
+console_error_panic_hook = ["dep:console_error_panic_hook"]
+
+[dev-dependencies]
