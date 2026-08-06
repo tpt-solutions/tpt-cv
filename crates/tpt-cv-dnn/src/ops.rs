@@ -55,7 +55,20 @@ fn attr<'a>(attrs: &'a [Attribute], name: &str) -> Option<&'a Attribute> {
 }
 
 fn attr_int(attrs: &[Attribute], name: &str, default: i64) -> i64 {
-    attr(attrs, name).map(|a| a.i).unwrap_or(default)
+    // ONNX exporters may serialize a scalar-int attribute (e.g. Softmax
+    // `axis`) as either an `int64` (`i`, field 2) or a `float` (`f`, field 3);
+    // exactly one value field is ever set per attribute, so fall back to the
+    // float when the int is unset.
+    match attr(attrs, name) {
+        Some(a) => {
+            if a.i != 0 {
+                a.i
+            } else {
+                a.f as i64
+            }
+        }
+        None => default,
+    }
 }
 
 fn attr_float(attrs: &[Attribute], name: &str, default: f32) -> f32 {

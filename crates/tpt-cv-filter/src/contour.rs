@@ -83,100 +83,118 @@ impl Contour {
 
     /// Approximate the contour to a polygon using the Ramer-Douglas-Peucker algorithm.
     ///
-    /// `epsilon` is the maximum distance from the original contour to the approximated polygon.
-    /// Returns a new contour with fewer points.
+    /// `epsilon` is the maximum distance from the original contour to the
+    /// approximated polygon. Returns a new contour with fewer points. The
+    /// implementation treats the point sequence as a closed polygon (the
+    /// standard interpretation for a contour traced by `find_contours`), so it
+    /// does not depend on the first and last points happening to be corners.
     pub fn approx_poly_dp(&self, epsilon: f32) -> Contour {
-        if self.points.len() < 3 {
+        let n = self.points.len();
+        if n < 3 {
             return self.clone();
         }
 
+        // Closed contours have no natural endpoints, so anchor the simplification
+        // on the pair of points (0, far) that are farthest apart; this splits the
+        // polygon into two open chains that each terminate on a genuine vertex.
+        let mut far = 1usize;
+        let mut maxd = 0.0f32;
+        for i in 1..n {
+            let dx = (self.points[i].x - self.points[0].x) as f32;
+            let dy = (self.points[i].y - self.points[0].y) as f32;
+            let d = (dx * dx + dy * dy).sqrt();
+            if d > maxd {
+                maxd = d;
+                far = i;
+            }
+        }
+
+        let mut keep = alloc::vec![false; n];
+        keep[0] = true;
+        keep[far] = true;
+
+        // First open chain: indices 0..=far.
+        rdp_mark(&self.points, 0, far, epsilon, &mut keep);
+
+        // Second open chain: indices far..=n-1, then closing back to 0. Build a
+        // temporary slice [points[far..n], points[0]] and map kept interior
+        // points back to their original indices.
+        let mut chain = alloc::vec::Vec::with_capacity(n - far + 1);
+        chain.extend_from_slice(&self.points[far..n]);
+        chain.push(self.points[0]);
+        let mut keep_chain = alloc::vec![false; chain.len()];
+        keep_chain[0] = true;
+        keep_chain[chain.len() - 1] = true;
+        rdp_mark(&chain, 0, chain.len() - 1, epsilon, &mut keep_chain);
+        for (i, &kc) in keep_chain.iter().enumerate() {
+            if i == 0 || i + 1 == keep_chain.len() {
+                continue;
+            }
+            keep[far + i] = kc;
+        }
+
         let mut result = Contour::new();
-        rdp_recursive(&self.points, 0, self.points.len() - 1, epsilon, &mut result);
+        for (p, &k) in self.points.iter().zip(keep.iter()) {
+            if k {
+                result.push(*p);
+            }
+        }
         result
     }
 }
 
-/// Recursive helper for Ramer-Douglas-Peucker algorithm.
-fn rdp_recursive(points: &[Point], start: usize, end: usize, epsilon: f32, result: &mut Contour) {
+/// Iterative open-polyline Ramer-Douglas-Peucker that marks kept indices in
+/// `keep` (caller is responsible for marking the two endpoints).
+fn rdp_mark(points: &[Point], start: usize, end: usize, epsilon: f32, keep: &mut [bool]) {
     if end <= start + 1 {
-        // Base case: add both points if not already present
-        if result.points.is_empty() || result.points.last() != Some(&points[start]) {
-            result.push(points[start]);
-        }
-        if result.points.last() != Some(&points[end]) {
-            result.push(points[end]);
-        }
         return;
     }
+    let mut stack = alloc::vec![(start, end)];
+    while let Some((s, e)) = stack.pop() {
+        if e <= s + 1 {
+            continue;
+        }
+        let mut max_d = 0.0f32;
+        let mut idx = s;
+        for i in s + 1..e {
+            let d = point_segment_distance(&points[i], &points[s], &points[e]);
+            if d > max_d {
+                max_d = d;
+                idx = i;
+            }
+        }
+        if max_d > epsilon {
+            keep[idx] = true;
+            stack.push((s, idx));
+            stack.push((idx, e));
+        }
+    }
+}
 
-    // Find the point with maximum distance from the line segment (start, end)
-    let mut max_dist = 0.0;
-    let mut max_idx = start;
-
-    let (x1, y1) = (points[start].x as f32, points[start].y as f32);
-    let (x2, y2) = (points[end].x as f32, points[end].y as f32);
-
+/// Perpendicular distance from `p` to the line segment `a`–`b`.
+fn point_segment_distance(p: &Point, a: &Point, b: &Point) -> f32 {
+    let (x0, y0) = (p.x as f32, p.y as f32);
+    let (x1, y1) = (a.x as f32, a.y as f32);
+    let (x2, y2) = (b.x as f32, b.y as f32);
     let dx = x2 - x1;
     let dy = y2 - y1;
     let seg_len_sq = dx * dx + dy * dy;
-
-    for (i, point) in points
-        .iter()
-        .enumerate()
-        .skip(start + 1)
-        .take(end - start - 1)
-    {
-        let (x0, y0) = (point.x as f32, point.y as f32);
-
-        let dist = if seg_len_sq < 1e-10 {
-            // Segment is essentially a point
-            let dx0 = x0 - x1;
-            let dy0 = y0 - y1;
-            (dx0 * dx0 + dy0 * dy0).sqrt()
-        } else {
-            // Distance from point to line segment
-            let t = ((x0 - x1) * dx + (y0 - y1) * dy) / seg_len_sq;
-            if t < 0.0 {
-                let dx0 = x0 - x1;
-                let dy0 = y0 - y1;
-                (dx0 * dx0 + dy0 * dy0).sqrt()
-            } else if t > 1.0 {
-                let dx0 = x0 - x2;
-                let dy0 = y0 - y2;
-                (dx0 * dx0 + dy0 * dy0).sqrt()
-            } else {
-                let proj_x = x1 + t * dx;
-                let proj_y = y1 + t * dy;
-                let dx0 = x0 - proj_x;
-                let dy0 = y0 - proj_y;
-                (dx0 * dx0 + dy0 * dy0).sqrt()
-            }
-        };
-
-        if dist > max_dist {
-            max_dist = dist;
-            max_idx = i;
-        }
+    if seg_len_sq < 1e-10 {
+        let ddx = x0 - x1;
+        let ddy = y0 - y1;
+        return (ddx * ddx + ddy * ddy).sqrt();
     }
-
-    if max_dist > epsilon {
-        // Recursively process the two sub-segments
-        rdp_recursive(points, start, max_idx, epsilon, result);
-        // Don't duplicate max_idx
-        let last = result.points.pop();
-        rdp_recursive(points, max_idx, end, epsilon, result);
-        if let Some(p) = last {
-            result.push(p);
-        }
+    let t = ((x0 - x1) * dx + (y0 - y1) * dy) / seg_len_sq;
+    let (cx, cy) = if t < 0.0 {
+        (x1, y1)
+    } else if t > 1.0 {
+        (x2, y2)
     } else {
-        // All points are close to the line segment, just keep endpoints
-        if result.points.is_empty() || result.points.last() != Some(&points[start]) {
-            result.push(points[start]);
-        }
-        if result.points.last() != Some(&points[end]) {
-            result.push(points[end]);
-        }
-    }
+        (x1 + t * dx, y1 + t * dy)
+    };
+    let ddx = x0 - cx;
+    let ddy = y0 - cy;
+    (ddx * ddx + ddy * ddy).sqrt()
 }
 
 /// Find contours in a binary image using Suzuki-Abe border following algorithm.
@@ -252,7 +270,18 @@ pub fn find_contours<T: Sample>(src: &Image<'_, T, 1>) -> alloc::vec::Vec<Contou
     contours
 }
 
-/// Trace a contour starting from a given border pixel using Moore-Neighbor tracing.
+/// Trace a contour starting from a given border pixel using Moore-Neighbor
+/// (radial-sweep) boundary following.
+///
+/// The `dirs` array defines a consistent cyclic 8-neighbour ordering. We begin
+/// by scanning clockwise around the start pixel to locate the first foreground
+/// neighbour, treating the background pixel immediately *before* it as the
+/// initial backtrack point. At each step we rotate around the current pixel
+/// starting from the neighbour clockwise-adjacent to the **previous boundary
+/// pixel** (the standard Moore reference, not a background pixel — using the
+/// background pixel directly makes the trace spiral on thick/annular regions),
+/// take the first foreground neighbour as the next boundary pixel, and update
+/// the reference. The trace stops when it returns to the start pixel.
 fn trace_contour<T: Sample>(
     src: &Image<'_, T, 1>,
     start_x: i32,
@@ -262,12 +291,13 @@ fn trace_contour<T: Sample>(
     let w = src.width() as i32;
     let h = src.height() as i32;
 
-    let mut contour = Contour::new();
-    let mut current = Point::new(start_x, start_y);
-    let start = Point::new(start_x, start_y);
+    let in_bounds = |x: i32, y: i32| x >= 0 && y >= 0 && x < w && y < h;
+    let is_fg = |x: i32, y: i32| -> bool {
+        in_bounds(x, y) && src.pixel(x as usize, y as usize).scalar() != T::ZERO
+    };
 
-    // 8-connectivity directions (clockwise from left/west)
-    let dirs = [
+    // 8-connectivity directions in a consistent cyclic order.
+    let dirs: [(i32, i32); 8] = [
         (-1, 0),
         (-1, -1),
         (0, -1),
@@ -278,25 +308,57 @@ fn trace_contour<T: Sample>(
         (-1, 1),
     ];
 
-    // Find the starting direction: the neighbor before the first foreground neighbor
-    // when going clockwise around the start pixel
-    let mut backtrack_dir = 7; // Start from the last direction
-    for (i, &(dx, dy)) in dirs.iter().enumerate() {
-        let nx = start.x + dx;
-        let ny = start.y + dy;
-        if nx < 0 || ny < 0 || nx >= w || ny >= h {
-            continue;
-        }
-        let val = src.pixel(nx as usize, ny as usize).scalar();
-        if val != T::ZERO {
-            backtrack_dir = (i + 6) % 8; // The direction before this one
-            break;
-        }
+    let start = Point::new(start_x, start_y);
+
+    let start_idx = (start.y * w + start.x) as usize;
+    if start_idx < visited.len() {
+        visited[start_idx] = true;
     }
 
-    let mut dir = backtrack_dir;
+    // Locate the first foreground neighbour scanning clockwise from direction 0.
+    let first_fg = (0..8).find(|&i| is_fg(start.x + dirs[i].0, start.y + dirs[i].1))?;
+
+    // The backtrack reference is the previous boundary pixel. For the seed this
+    // is the background pixel immediately before the first foreground neighbour
+    // in the cyclic order; `dir_to_prev` is the direction from the current
+    // pixel to that reference.
+    let mut dir_to_prev = (first_fg + 7) % 8;
+
+    let mut contour = Contour::new();
+    contour.push(start);
+    let mut current = start;
 
     loop {
+        // Rotate around `current`, starting from the neighbour clockwise-adjacent
+        // to the backtrack reference, to find the next foreground pixel.
+        let mut found_dir = None;
+        for i in 0..8 {
+            let sd = (dir_to_prev + 1 + i) % 8;
+            let (dx, dy) = dirs[sd];
+            if is_fg(current.x + dx, current.y + dy) {
+                found_dir = Some(sd);
+                break;
+            }
+        }
+
+        let found_dir = match found_dir {
+            Some(d) => d,
+            None => break,
+        };
+
+        let next = Point::new(current.x + dirs[found_dir].0, current.y + dirs[found_dir].1);
+
+        // Closed loop: we are back at the start.
+        if next == start {
+            break;
+        }
+
+        // The new backtrack reference is the boundary pixel we just came from.
+        // `current + dirs[found_dir]` is `next`, so the direction from `next`
+        // back to `current` is `found_dir` rotated by 180°.
+        dir_to_prev = (found_dir + 4) % 8;
+        current = next;
+
         let idx = (current.y * w + current.x) as usize;
         if idx >= visited.len() {
             break;
@@ -304,37 +366,7 @@ fn trace_contour<T: Sample>(
         visited[idx] = true;
         contour.push(current);
 
-        // Search for next boundary point starting from (dir + 1) % 8
-        let mut found = false;
-        for i in 0..8 {
-            let search_dir = (dir + 1 + i) % 8;
-            let (dx, dy) = dirs[search_dir];
-            let nx = current.x + dx;
-            let ny = current.y + dy;
-
-            if nx < 0 || ny < 0 || nx >= w || ny >= h {
-                continue;
-            }
-
-            let val = src.pixel(nx as usize, ny as usize).scalar();
-            if val != T::ZERO {
-                current = Point::new(nx, ny);
-                dir = search_dir;
-                found = true;
-                break;
-            }
-        }
-
-        if !found {
-            break;
-        }
-
-        // Check if we've returned to the start
-        if current.x == start.x && current.y == start.y {
-            break;
-        }
-
-        // Safety check to prevent infinite loops
+        // Safety check to prevent infinite loops.
         if contour.len() > (w * h) as usize {
             break;
         }
@@ -433,9 +465,10 @@ mod tests {
                 Point::new(0, 5),
             ],
         };
-        // With epsilon=10.0, the 8-point square should reduce to 4 corners
-        // (algorithm treats as open polyline, needs larger epsilon)
-        let approx = c.approx_poly_dp(10.0);
+        // The edge-midpoint samples deviate ~0 from the ideal edges while the
+        // true corners deviate ~7 from the opposite chords, so a small epsilon
+        // collapses the 8-point square to its 4 corners.
+        let approx = c.approx_poly_dp(2.0);
         assert_eq!(approx.len(), 4);
     }
 
@@ -500,8 +533,10 @@ mod tests {
                 Point::new(0, 5),
             ],
         };
-        // With epsilon=10.0, the 8-point square should reduce to 4 corners
-        let approx = c.approx_poly_dp(10.0);
+        // The edge-midpoint samples deviate ~0 from the ideal edges while the
+        // true corners deviate ~7 from the opposite chords, so a small epsilon
+        // collapses the 8-point square to its 4 corners.
+        let approx = c.approx_poly_dp(2.0);
         assert_eq!(approx.len(), 4);
     }
 

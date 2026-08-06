@@ -7,7 +7,7 @@
 
 use tpt_cv_core::image::ImageBuf;
 use tpt_cv_core::pixel::Pixel;
-use tpt_cv_filter::contour::{find_contours, largest_contour, order_quad_points, Point};
+use tpt_cv_filter::contour::{find_contours, order_quad_points, Contour, Point};
 use tpt_cv_filter::conv::{gaussian_blur, Border};
 use tpt_cv_filter::edge::canny;
 use tpt_cv_geo::warp::{homography_quad_to_rect, warp_perspective};
@@ -75,8 +75,26 @@ pub fn process_frame(rgba_data: &[u8], width: usize, height: usize) -> Result<St
         .to_string());
     }
 
-    // Find largest contour
-    let largest = match largest_contour(&contours) {
+    // Select the largest contour that approximates to a quadrilateral (the
+    // document). Picking by raw area would favour the background region, so we
+    // require a 4-corner approximation and take the biggest such contour.
+    let mut best: Option<Contour> = None;
+    let mut best_area = 0.0f32;
+    for c in &contours {
+        let peri = c.perimeter();
+        if peri < 1.0 {
+            continue;
+        }
+        let al = c.approx_poly_dp(peri * 0.02).points.len();
+        if al == 4 {
+            let area = c.area().abs();
+            if area > best_area {
+                best_area = area;
+                best = Some(c.clone());
+            }
+        }
+    }
+    let largest = match best {
         Some(c) => c,
         None => {
             return Ok(serde_json::json!({
@@ -91,7 +109,7 @@ pub fn process_frame(rgba_data: &[u8], width: usize, height: usize) -> Result<St
     // Approximate to quadrilateral
     let peri = largest.perimeter();
     let approx = largest.approx_poly_dp(peri * 0.02);
-    if approx.len() != 4 {
+    if approx.points.len() != 4 {
         return Ok(serde_json::json!({
             "found": false,
             "corners": [],
@@ -173,54 +191,118 @@ pub fn decode_barcodes(gray_data: &[u8], width: usize, height: usize) -> Result<
         return Err(JsValue::from_str("Invalid input data length"));
     }
 
-    // Use rxing for barcode decoding
-    // Note: rxing API may vary; this is a placeholder implementation
-    let _img_data = gray_data; // Use the data directly
-    let _width = width;
-    let _height = height;
-
-    // For now, return empty barcodes - rxing integration needs proper API
-    Ok(serde_json::json!({ "barcodes": [] }).to_string())
+    // Decode using rxing's luminance-based detector (auto-detects symbology).
+    let results =
+        rxing::helpers::detect_multiple_in_luma(gray_data.to_vec(), width as u32, height as u32)
+            .unwrap_or_default();
+    let barcodes: Vec<serde_json::Value> = results
+        .iter()
+        .map(|r| serde_json::json!({ "text": r.getText() }))
+        .collect();
+    Ok(serde_json::json!({ "barcodes": barcodes }).to_string())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn test_process_frame_basic() {
-        // Create a test image with a clear document-like rectangle
-        let width = 200;
-        let height = 200;
+    /// Build an RGBA buffer of `width × height` from a per-pixel color closure.
+    fn make_rgba(width: usize, height: usize, fill: impl Fn(usize, usize) -> [u8; 3]) -> Vec<u8> {
         let mut rgba = vec![0u8; width * height * 4];
-
-        // Draw a white rectangle with a border (simulating a document)
-        for y in 50..150 {
-            for x in 50..150 {
+        for y in 0..height {
+            for x in 0..width {
                 let idx = (y * width + x) * 4;
-                rgba[idx] = 255;
-                rgba[idx + 1] = 255;
-                rgba[idx + 2] = 255;
+                let [r, g, b] = fill(x, y);
+                rgba[idx] = r;
+                rgba[idx + 1] = g;
+                rgba[idx + 2] = b;
                 rgba[idx + 3] = 255;
             }
         }
+        rgba
+    }
 
-        // Add some noise/texture inside to help edge detection
-        for y in 60..140 {
-            for x in 60..140 {
-                if (x + y) % 10 < 5 {
-                    let idx = (y * width + x) * 4;
-                    rgba[idx] = 200;
-                    rgba[idx + 1] = 200;
-                    rgba[idx + 2] = 200;
-                }
+    #[test]
+    fn test_process_frame_no_document() {
+        // All-black image: there is nothing for Canny/contours to find.
+        let width = 100;
+        let height = 100;
+        let rgba = make_rgba(width, height, |_, _| [0, 0, 0]);
+        let result = process_frame(&rgba, width, height).unwrap();
+        let json: serde_json::Value = serde_json::from_str(&result).unwrap();
+        assert_eq!(json["found"], serde_json::json!(false));
+    }
+
+    #[test]
+    fn test_process_frame_detects_document() {
+        // A bright axis-aligned rectangle on a dark background — a "document".
+        let width = 200;
+        let height = 200;
+        let rgba = make_rgba(width, height, |x, y| {
+            if (40..160).contains(&x) && (40..160).contains(&y) {
+                [255, 255, 255]
+            } else {
+                [0, 0, 0]
             }
-        }
+        });
 
         let result = process_frame(&rgba, width, height).unwrap();
         let json: serde_json::Value = serde_json::from_str(&result).unwrap();
-        // The test may or may not find a document depending on edge detection
-        // Just verify it runs without error
-        assert!(json["found"].is_boolean());
+
+        assert_eq!(
+            json["found"],
+            serde_json::json!(true),
+            "expected a document to be detected"
+        );
+        assert_eq!(json["corners"].as_array().unwrap().len(), 4);
+
+        let w = json["warped"]["width"].as_u64().unwrap();
+        let h = json["warped"]["height"].as_u64().unwrap();
+        // The document spans 120×120 px; allow small border effects.
+        assert!(w > 100 && h > 100, "warped size too small: {}x{}", w, h);
+
+        let data = json["warped"]["data"].as_array().unwrap();
+        assert_eq!(data.len(), (w * h) as usize);
+
+        // The flattened page interior is bright white; the warp must have
+        // produced a roughly uniform bright rectangle (no camera needed).
+        let mean = data.iter().map(|v| v.as_u64().unwrap()).sum::<u64>() as f32 / data.len() as f32;
+        assert!(mean > 200.0, "warped page not bright (mean={})", mean);
+    }
+
+    #[test]
+    fn test_decode_qr() {
+        // Encode a QR with rxing, rasterize to grayscale, then decode it —
+        // exercises the full barcode path without a camera.
+        use rxing::{BarcodeFormat, MultiFormatWriter, Writer};
+        let matrix = MultiFormatWriter
+            .encode("HELLO WORLD", &BarcodeFormat::QR_CODE, 200, 200)
+            .unwrap();
+        let w = matrix.getWidth() as usize;
+        let h = matrix.getHeight() as usize;
+        let mut gray = vec![0u8; w * h];
+        for y in 0..h {
+            for x in 0..w {
+                gray[y * w + x] = if matrix.get(x as u32, y as u32) {
+                    0
+                } else {
+                    255
+                };
+            }
+        }
+
+        let result = decode_barcodes(&gray, w, h).unwrap();
+        let json: serde_json::Value = serde_json::from_str(&result).unwrap();
+        let texts: Vec<String> = json["barcodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|b| b["text"].as_str().unwrap().to_string())
+            .collect();
+        assert!(
+            texts.iter().any(|t| t.contains("HELLO WORLD")),
+            "decoded texts: {:?}",
+            texts
+        );
     }
 }

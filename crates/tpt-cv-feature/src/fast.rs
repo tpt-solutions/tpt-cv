@@ -7,6 +7,11 @@
 //! ring of 16 surrounding pixels.
 
 #[cfg(feature = "alloc")]
+use tpt_cv_core::image::Image;
+#[cfg(feature = "alloc")]
+use tpt_cv_core::pixel::Sample;
+
+#[cfg(feature = "alloc")]
 use super::Point;
 
 /// FAST corner detection with configurable threshold and non-max suppression.

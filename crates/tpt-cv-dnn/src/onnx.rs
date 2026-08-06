@@ -216,13 +216,37 @@ fn parse_attribute(mut r: Reader<'_>) -> Result<Attribute> {
         let value = r.read_value(wire)?;
         match (field, value) {
             (1, FieldValue::Bytes(b)) => attr.name = utf8(b)?.to_string(),
-            (2, FieldValue::Varint(v)) => attr.i = v as i64,
-            (3, FieldValue::Fixed32(b)) => attr.f = f32::from_bits(b),
+            // Scalar `i`/`f` may appear as either field 2 or field 3 depending
+            // on the ONNX revision/exporter (some serialize `int` at field 3).
+            (2, FieldValue::Varint(v)) | (3, FieldValue::Varint(v)) => attr.i = v as i64,
+            (2, FieldValue::Fixed32(b)) | (3, FieldValue::Fixed32(b)) => attr.f = f32::from_bits(b),
             (4, FieldValue::Bytes(b)) => attr.s = utf8(b)?.to_string(),
-            // `ints` is `repeated int64` (field 6, wire type 0 varint).
+            // `ints` is `repeated int64` (field 6 / field 8 across ONNX
+            // revisions): either repeated wire-0 varints or a single
+            // length-delimited packed blob.
             (6, FieldValue::Varint(v)) => attr.ints.push(v as i64),
-            // `floats` is `repeated float` (field 7, wire type 5 fixed32).
+            (6, FieldValue::Bytes(b)) => {
+                let mut sub = Reader::new(b);
+                while !sub.eof() {
+                    attr.ints.push(sub.read_varint()? as i64);
+                }
+            }
+            (8, FieldValue::Varint(v)) => attr.ints.push(v as i64),
+            (8, FieldValue::Bytes(b)) => {
+                let mut sub = Reader::new(b);
+                while !sub.eof() {
+                    attr.ints.push(sub.read_varint()? as i64);
+                }
+            }
+            // `floats` is `repeated float` (field 7): either repeated wire-5
+            // fixed32 or a single length-delimited packed blob.
             (7, FieldValue::Fixed32(b)) => attr.floats.push(f32::from_bits(b)),
+            (7, FieldValue::Bytes(b)) => {
+                let mut sub = Reader::new(b);
+                while !sub.eof() {
+                    attr.floats.push(f32::from_bits(sub.read_fixed32()?));
+                }
+            }
             (5, FieldValue::Bytes(b)) => {
                 attr.tensor = Some(parse_tensor_proto(Reader::new(b))?);
             }
@@ -237,11 +261,14 @@ fn parse_tensor_proto(mut r: Reader<'_>) -> Result<TensorProto> {
     let mut dims: Vec<usize> = Vec::new();
     let mut data_type = DataType::Float;
     let mut raw: Vec<f32> = Vec::new();
-    let mut float_data: Vec<f32> = Vec::new();
     while !r.eof() {
         let (field, wire) = r.read_tag()?;
         let value = r.read_value(wire)?;
         match (field, value) {
+            // `dims` is `repeated int64`; exporters may encode it as either
+            // repeated wire-0 varints (non-packed) or a single length-delimited
+            // packed blob.
+            (1, FieldValue::Varint(v)) => dims.push(v as usize),
             (1, FieldValue::Bytes(b)) => {
                 let mut sub = Reader::new(b);
                 while !sub.eof() {
@@ -250,32 +277,36 @@ fn parse_tensor_proto(mut r: Reader<'_>) -> Result<TensorProto> {
             }
             (2, FieldValue::Varint(v)) => data_type = DataType::from_onnx(v as i32)?,
             (7, FieldValue::Bytes(b)) => {
-                let mut sub = Reader::new(b);
-                while !sub.eof() {
-                    let bits = sub.read_fixed32()?;
-                    raw.push(f32::from_bits(bits));
-                }
-            }
-            (4, FieldValue::Bytes(b)) => {
-                let mut sub = Reader::new(b);
-                while !sub.eof() {
-                    let bits = sub.read_fixed32()?;
-                    raw.push(f32::from_bits(bits));
-                }
+                // `int64_data` — not materialised (wire 0 in real files).
                 let _ = b;
             }
-            (5, FieldValue::Bytes(b)) => {
+            (4, FieldValue::Bytes(b)) => {
+                // `float_data` (packed fixed32).
                 let mut sub = Reader::new(b);
                 while !sub.eof() {
-                    float_data.push(f32::from_bits(sub.read_fixed32()?));
+                    let bits = sub.read_fixed32()?;
+                    raw.push(f32::from_bits(bits));
                 }
             }
-            (9, FieldValue::Bytes(b)) => name = utf8(b)?.to_string(),
+            (5, FieldValue::Bytes(b)) => {
+                // `int32_data` (packed fixed32).
+                let mut sub = Reader::new(b);
+                while !sub.eof() {
+                    let bits = sub.read_fixed32()?;
+                    raw.push(f32::from_bits(bits));
+                }
+            }
+            // ONNX `TensorProto`: `name = 8`, `raw_data = 9`.
+            (8, FieldValue::Bytes(b)) => name = utf8(b)?.to_string(),
+            (9, FieldValue::Bytes(b)) => {
+                let mut sub = Reader::new(b);
+                while !sub.eof() {
+                    let bits = sub.read_fixed32()?;
+                    raw.push(f32::from_bits(bits));
+                }
+            }
             _ => {}
         }
-    }
-    if raw.is_empty() && !float_data.is_empty() {
-        raw = float_data;
     }
     Ok(TensorProto {
         name,
@@ -385,8 +416,9 @@ fn parse_graph(mut r: Reader<'_>) -> Result<GraphProto> {
         let (field, wire) = r.read_tag()?;
         let value = r.read_value(wire)?;
         match (field, value) {
-            (1, FieldValue::Bytes(b)) => graph.name = utf8(b)?.to_string(),
-            (2, FieldValue::Bytes(b)) => graph.nodes.push(parse_node(Reader::new(b))?),
+            // ONNX `GraphProto`: `node = 1`, `name = 2`.
+            (1, FieldValue::Bytes(b)) => graph.nodes.push(parse_node(Reader::new(b))?),
+            (2, FieldValue::Bytes(b)) => graph.name = utf8(b)?.to_string(),
             (5, FieldValue::Bytes(b)) => {
                 graph.initializers.push(parse_tensor_proto(Reader::new(b))?)
             }
@@ -462,8 +494,8 @@ mod tests {
     #[test]
     fn parse_empty_model_ok() {
         // Minimal ModelProto: ir_version=7 (field 1 varint), graph name field 7.
-        // Build a tiny graph message: name="g" (field 1 len-delimited) -> bytes: 0x0A 0x01 0x67
-        let graph = [0x0Au8, 0x01, 0x67];
+        // Build a tiny graph message: name="g" (GraphProto.name = field 2) -> bytes: 0x12 0x01 0x67
+        let graph = [0x12u8, 0x01, 0x67];
         // Model: field 1 (ir_version)=7 -> 0x08 0x07 ; field 7 (graph) len-delimited
         let mut bytes = alloc::vec![0x08u8, 0x07];
         bytes.push(0x3au8);
@@ -542,8 +574,8 @@ mod tests {
         for &x in data {
             raw.extend_from_slice(&x.to_le_bytes());
         }
-        t.extend_from_slice(&ld(7, &raw)); // raw_data (field 7)
-        t.extend_from_slice(&ld(9, name.as_bytes())); // name (field 9)
+        t.extend_from_slice(&ld(9, &raw)); // raw_data (TensorProto.raw_data = field 9)
+        t.extend_from_slice(&ld(8, name.as_bytes())); // name (TensorProto.name = field 8)
         t
     }
 
@@ -558,7 +590,7 @@ mod tests {
         let mut attr = alloc::vec::Vec::new();
         attr.extend_from_slice(&ld(1, b"kernel_shape")); // attr name
         for &v in &[3i64, 3] {
-            attr.push(0x30u8); // Attribute.ints (field 6, repeated varint)
+            attr.push(0x40u8); // Attribute.ints (field 8, repeated varint)
             attr.extend_from_slice(&varint(v as u64));
         }
         n.extend_from_slice(&ld(5, &attr)); // attribute
@@ -571,8 +603,8 @@ mod tests {
 
         // GraphProto
         let mut g = alloc::vec::Vec::new();
-        g.extend_from_slice(&ld(1, b"g")); // name
-        g.extend_from_slice(&ld(2, &conv_node())); // node
+        g.extend_from_slice(&ld(2, b"g")); // name (GraphProto.name = field 2)
+        g.extend_from_slice(&ld(1, &conv_node())); // node (GraphProto.node = field 1)
         g.extend_from_slice(&ld(5, &tensor_proto("weight", &[1, 1, 3, 3], &weights))); // init
         g.extend_from_slice(&ld(11, &value_info("data", &[1, 3, 224, 224]))); // input
         g.extend_from_slice(&ld(12, &value_info("conv_out", &[1, 1, 222, 222]))); // output
