@@ -19,7 +19,13 @@ fn main() {
     }
 
     let mut dst = ImageBuf::<u8, 1>::new(16, 16);
-    assert!(canny(&src.as_image(), 50.0, 150.0, 1.0, &mut dst.as_image_mut()));
+    assert!(canny(
+        &src.as_image(),
+        50.0,
+        150.0,
+        1.0,
+        &mut dst.as_image_mut()
+    ));
 
     let edge_pixels: usize = dst
         .as_image()

@@ -719,13 +719,17 @@ mod owned {
             self.data
         }
 
-        /// Reinterpret as raw bytes (for u8-backed buffers).
+        /// Reinterpret as raw bytes.
+        ///
+        /// Only available for `u8`-backed images: viewing a `u16`/`f32` buffer
+        /// as raw bytes would be unsound, so this is gated on the sealed
+        /// [`crate::pixel::ByteRepr`] marker implemented solely for `u8`
+        /// (see [`ImageBuf::as_bytes`]).
         #[inline]
         pub fn as_bytes(&self) -> &[u8]
         where
-            T: crate::pixel::Sample,
+            T: crate::pixel::ByteRepr,
         {
-            // Only meaningful for byte-sized samples.
             let (prefix, bytes, suffix) = unsafe { self.data.align_to::<u8>() };
             debug_assert!(prefix.is_empty() && suffix.is_empty());
             bytes

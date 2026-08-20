@@ -16,8 +16,11 @@ fn main() {
     for &(cx, cy) in &[(10u32, 10), (30, 12), (18, 30)] {
         for dy in 0..5u32 {
             for dx in 0..5u32 {
-                src.as_image_mut()
-                    .set_pixel((cx + dx) as usize, (cy + dy) as usize, Pixel::new([255]));
+                src.as_image_mut().set_pixel(
+                    (cx + dx) as usize,
+                    (cy + dy) as usize,
+                    Pixel::new([255]),
+                );
             }
         }
     }

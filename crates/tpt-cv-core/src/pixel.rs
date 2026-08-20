@@ -346,6 +346,21 @@ impl<T: Sample, const C: usize> core::ops::Sub for Pixel<T, C> {
     }
 }
 
+/// Sealed marker for sample types whose in-memory representation is a plain
+/// byte sequence that can be viewed directly through
+/// [`crate::image::ImageBuf::as_bytes`].
+///
+/// Only `u8` implements it: viewing a `u16`/`f32` buffer as raw bytes via
+/// `align_to::<u8>` would otherwise be unsound (the `debug_assert!` that
+/// guarded it was not enforced by the type system). Making `as_bytes` bound on
+/// [`ByteRepr`] instead of the general [`Sample`] closes that gap.
+///
+/// The trait has no public methods and is not meant to be implemented outside
+/// this crate, so it stays effectively sealed.
+pub trait ByteRepr: Sample {}
+
+impl ByteRepr for u8 {}
+
 #[cfg(test)]
 mod tests {
     use super::*;

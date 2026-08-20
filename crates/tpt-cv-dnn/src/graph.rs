@@ -6,7 +6,7 @@
 use crate::error::{DnnError, Result};
 use crate::onnx::{self, ModelProto};
 use crate::ops::{self, Operator};
-use crate::tensor::Tensor;
+use crate::tensor::{validate_shape, Tensor};
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 use alloc::string::String;
@@ -48,6 +48,7 @@ impl Graph {
         let mut initializers = BTreeMap::new();
         for proto in &g.initializers {
             let tensor = onnx::tensor_from_proto(proto)?;
+            validate_shape(tensor.shape())?;
             initializers.insert(proto.name.clone(), tensor);
         }
         let mut nodes = Vec::with_capacity(g.nodes.len());
@@ -130,8 +131,30 @@ impl Graph {
             inputs.iter().map(|t| Some(t.shape().to_vec())).collect();
         match node.op.op_type() {
             "Reshape" => {
-                let s = inputs[1].data().iter().map(|v| *v as usize).collect();
-                Ok(vec![s])
+                // The shape operand is a runtime tensor of int values; `-1`
+                // means "infer this dimension from the element count".
+                let raw: Vec<isize> = inputs[1].data().iter().map(|v| *v as isize).collect();
+                let neg = raw.iter().filter(|&&d| d < 0).count();
+                if neg > 1 {
+                    return Err(DnnError::ShapeMismatch("Reshape: multiple -1 dims"));
+                }
+                let total = inputs[0].numel();
+                let known: usize = raw
+                    .iter()
+                    .filter_map(|&d| if d >= 0 { Some(d as usize) } else { None })
+                    .product();
+                if neg == 1 && known == 0 {
+                    return Err(DnnError::ShapeMismatch("Reshape: divide by zero"));
+                }
+                let mut out: Vec<usize> = raw
+                    .iter()
+                    .map(|&d| if d < 0 { 0 } else { d as usize })
+                    .collect();
+                if neg == 1 {
+                    out[raw.iter().position(|&d| d < 0).unwrap()] = total / known;
+                }
+                validate_shape(&out)?;
+                Ok(vec![out])
             }
             "Slice" => {
                 let starts = inputs[1].data();
@@ -152,11 +175,13 @@ impl Graph {
                 let _ = &mut ranges;
                 let mut out_shape = Vec::with_capacity(rank);
                 for d in 0..rank {
-                    // find this dim in axes
                     let pos = axes.iter().position(|&a| a == d);
                     match pos {
                         Some(p) => {
                             let st = steps[p];
+                            if st == 0 {
+                                return Err(DnnError::ValueError("Slice step must be non-zero"));
+                            }
                             let dim = inputs[0].shape()[d] as isize;
                             let s = starts[p] as isize;
                             let e = ends[p] as isize;
@@ -169,24 +194,45 @@ impl Graph {
                         None => out_shape.push(inputs[0].shape()[d]),
                     }
                 }
+                validate_shape(&out_shape)?;
                 Ok(vec![out_shape])
             }
             "Resize" => {
                 if inputs.len() > 3 && inputs[3].numel() > 0 {
-                    Ok(vec![inputs[3].data().iter().map(|v| *v as usize).collect()])
+                    let out: Vec<usize> = inputs[3]
+                        .data()
+                        .iter()
+                        .map(|v| *v as isize)
+                        .filter(|&v| v >= 0)
+                        .map(|v| v as usize)
+                        .collect();
+                    validate_shape(&out)?;
+                    Ok(vec![out])
                 } else if inputs.len() > 2 && inputs[2].numel() > 0 {
                     let s = inputs[0].shape();
                     let out: Vec<usize> = s
                         .iter()
                         .zip(inputs[2].data().iter())
-                        .map(|(a, sc)| (*a as f64 * *sc as f64).round() as usize)
+                        .map(|(a, sc)| {
+                            if !sc.is_finite() {
+                                return 0usize;
+                            }
+                            (*a as f64 * *sc as f64).round() as usize
+                        })
                         .collect();
+                    validate_shape(&out)?;
                     Ok(vec![out])
                 } else {
                     Err(DnnError::Infer("Resize missing scales/sizes"))
                 }
             }
-            _ => node.op.infer(&shapes),
+            _ => {
+                let out = node.op.infer(&shapes)?;
+                for s in &out {
+                    validate_shape(s)?;
+                }
+                Ok(out)
+            }
         }
     }
 

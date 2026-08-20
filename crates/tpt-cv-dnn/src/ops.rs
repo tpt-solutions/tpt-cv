@@ -7,7 +7,7 @@
 
 use crate::error::{DnnError, Result};
 use crate::onnx::Attribute;
-use crate::tensor::Tensor;
+use crate::tensor::{validate_shape, Tensor};
 use alloc::vec::Vec;
 
 /// A single graph node's compute + shape-inference behavior.
@@ -223,6 +223,27 @@ impl Conv {
             vec![0, 0, 0, 0]
         };
         let group = attr_int(attrs, "group", 1) as usize;
+        if kernel_shape.len() != 2 {
+            return Err(DnnError::Unsupported("Conv requires 2-D kernel_shape"));
+        }
+        if strides.len() != 2 {
+            return Err(DnnError::Unsupported("Conv requires 2-D strides"));
+        }
+        if dilations.len() != 2 {
+            return Err(DnnError::Unsupported("Conv requires 2-D dilations"));
+        }
+        if kernel_shape.contains(&0) {
+            return Err(DnnError::ValueError("Conv kernel dimension must be > 0"));
+        }
+        if strides.contains(&0) {
+            return Err(DnnError::ValueError("Conv strides must be > 0"));
+        }
+        if dilations.contains(&0) {
+            return Err(DnnError::ValueError("Conv dilations must be > 0"));
+        }
+        if group == 0 {
+            return Err(DnnError::ValueError("Conv group must be > 0"));
+        }
         Ok(Conv {
             kernel_shape,
             strides,
@@ -282,20 +303,64 @@ impl Operator for Conv {
         let k_w = self.kernel_shape[1];
         let (pt, pb) = self.pad(hin, k_h, self.dilations[0], 0);
         let (pl, pr) = self.pad(win, k_w, self.dilations[1], 1);
-        let out_h = (hin + pt + pb - self.dilations[0] * (k_h - 1) - 1) / self.strides[0] + 1;
-        let out_w = (win + pl + pr - self.dilations[1] * (k_w - 1) - 1) / self.strides[1] + 1;
-        Ok(vec![vec![n, c_out, out_h, out_w]])
+        let kern_h = self.dilations[0]
+            .checked_mul(
+                k_h.checked_sub(1)
+                    .ok_or(DnnError::ValueError("Conv bad kernel"))?,
+            )
+            .ok_or(DnnError::ShapeMismatch("Conv dilation overflow"))?;
+        let kern_w = self.dilations[1]
+            .checked_mul(
+                k_w.checked_sub(1)
+                    .ok_or(DnnError::ValueError("Conv bad kernel"))?,
+            )
+            .ok_or(DnnError::ShapeMismatch("Conv dilation overflow"))?;
+        let padded_h = hin
+            .checked_add(pt)
+            .and_then(|v| v.checked_add(pb))
+            .ok_or(DnnError::ShapeMismatch("Conv padded height overflow"))?;
+        let padded_w = win
+            .checked_add(pl)
+            .and_then(|v| v.checked_add(pr))
+            .ok_or(DnnError::ShapeMismatch("Conv padded width overflow"))?;
+        let num_h = padded_h
+            .checked_sub(kern_h)
+            .and_then(|v| v.checked_sub(1))
+            .ok_or(DnnError::ShapeMismatch("Conv output height underflow"))?;
+        let num_w = padded_w
+            .checked_sub(kern_w)
+            .and_then(|v| v.checked_sub(1))
+            .ok_or(DnnError::ShapeMismatch("Conv output width underflow"))?;
+        let out_h = num_h / self.strides[0] + 1;
+        let out_w = num_w / self.strides[1] + 1;
+        let shape = vec![n, c_out, out_h, out_w];
+        validate_shape(&shape)?;
+        Ok(vec![shape])
     }
     fn run(&self, inputs: &[&Tensor], outputs: &mut [Tensor]) -> Result<()> {
         let x = inputs[0];
-        let _w = inputs[1];
+        let w = inputs[1];
         let bias = inputs.get(2).map(|t| t.data());
         let (n, c_in, h, win) = (x.shape()[0], x.shape()[1], x.shape()[2], x.shape()[3]);
-        let c_out = inputs[1].shape()[0];
+        let c_out = w.shape()[0];
         let k_h = self.kernel_shape[0];
         let k_w = self.kernel_shape[1];
         let group = self.group;
+        if !c_in.is_multiple_of(group) || !c_out.is_multiple_of(group) {
+            return Err(DnnError::ShapeMismatch(
+                "Conv group does not divide input/output channels",
+            ));
+        }
         let c_in_g = c_in / group;
+        let expected_w = c_out * c_in_g * k_h * k_w;
+        if w.numel() != expected_w {
+            return Err(DnnError::ShapeMismatch("Conv weight shape mismatch"));
+        }
+        if let Some(b) = bias {
+            if b.len() != c_out {
+                return Err(DnnError::ShapeMismatch("Conv bias length mismatch"));
+            }
+        }
         let (pt, _pb) = self.pad(h, k_h, self.dilations[0], 0);
         let (pl, _pr) = self.pad(win, k_w, self.dilations[1], 1);
         let out_h = outputs[0].shape()[2];
@@ -386,6 +451,18 @@ impl Pool {
             .unwrap_or_else(|| vec![0, 0, 0, 0]);
         let auto_pad = attr_str(attrs, "auto_pad", "");
         let ceil_mode = attr_int(attrs, "ceil_mode", 0) as usize;
+        if kernel_shape.len() != 2 {
+            return Err(DnnError::Unsupported("Pool requires 2-D kernel_shape"));
+        }
+        if strides.len() != 2 {
+            return Err(DnnError::Unsupported("Pool requires 2-D strides"));
+        }
+        if kernel_shape.contains(&0) {
+            return Err(DnnError::ValueError("Pool kernel dimension must be > 0"));
+        }
+        if strides.contains(&0) {
+            return Err(DnnError::ValueError("Pool strides must be > 0"));
+        }
         Ok(Pool {
             op: kind,
             kernel_shape,
@@ -420,17 +497,33 @@ impl Operator for Pool {
         let k_w = self.kernel_shape[1];
         let (pt, pb) = self.pad(h, k_h, 0);
         let (pl, pr) = self.pad(w, k_w, 1);
+        let padded_h = h
+            .checked_add(pt)
+            .and_then(|v| v.checked_add(pb))
+            .ok_or(DnnError::ShapeMismatch("Pool padded height overflow"))?;
+        let padded_w = w
+            .checked_add(pl)
+            .and_then(|v| v.checked_add(pr))
+            .ok_or(DnnError::ShapeMismatch("Pool padded width overflow"))?;
+        let num_h = padded_h
+            .checked_sub(k_h)
+            .ok_or(DnnError::ShapeMismatch("Pool output height underflow"))?;
+        let num_w = padded_w
+            .checked_sub(k_w)
+            .ok_or(DnnError::ShapeMismatch("Pool output width underflow"))?;
         let out_h = if self.ceil_mode == 1 {
-            (h + pt + pb - k_h).div_ceil(self.strides[0]) + 1
+            num_h.div_ceil(self.strides[0]) + 1
         } else {
-            (h + pt + pb - k_h) / self.strides[0] + 1
+            num_h / self.strides[0] + 1
         };
         let out_w = if self.ceil_mode == 1 {
-            (w + pl + pr - k_w).div_ceil(self.strides[1]) + 1
+            num_w.div_ceil(self.strides[1]) + 1
         } else {
-            (w + pl + pr - k_w) / self.strides[1] + 1
+            num_w / self.strides[1] + 1
         };
-        Ok(vec![vec![n, c, out_h, out_w]])
+        let shape = vec![n, c, out_h, out_w];
+        validate_shape(&shape)?;
+        Ok(vec![shape])
     }
     fn run(&self, inputs: &[&Tensor], outputs: &mut [Tensor]) -> Result<()> {
         let x = inputs[0];
@@ -1038,6 +1131,7 @@ impl Operator for Slice {
             let len = (span.abs() + st.abs() - 1) / st.abs();
             out_shape.push(len.max(0) as usize);
         }
+        validate_shape(&out_shape)?;
         let out = Tensor::new(x.dtype(), &out_shape);
         // Iterate output, map back.
         let od = out.data();
@@ -1109,6 +1203,7 @@ impl Operator for Resize {
     fn infer(&self, inputs: &[Option<Vec<usize>>]) -> Result<Vec<Vec<usize>>> {
         // Use sizes (input 3) if present, else scales (input 2).
         if let Some(sizes) = &inputs.get(3).and_then(|s| s.clone()) {
+            validate_shape(sizes)?;
             return Ok(vec![sizes.to_vec()]);
         }
         let x = inputs[0].clone().ok_or(DnnError::Infer("Resize X"))?;
@@ -1118,6 +1213,7 @@ impl Operator for Resize {
                 .zip(scales.iter())
                 .map(|(a, s)| (*a as f64 * *s as f64).round() as usize)
                 .collect();
+            validate_shape(&out)?;
             return Ok(vec![out]);
         }
         Err(DnnError::Infer("Resize needs scales or sizes"))
@@ -1411,6 +1507,31 @@ mod tests {
         let mut outs = [Tensor::new(DataType::Float, &[1, 1, 1, 1])];
         op.run(&[&x, &w, &b], &mut outs).unwrap();
         assert!((outs[0].data()[0] - 7.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn conv_rejects_zero_stride() {
+        let op = Conv::new(&[attr("kernel_shape", &[3, 3]), attr("strides", &[0, 0])]);
+        assert!(op.is_err());
+    }
+
+    #[test]
+    fn pool_rejects_zero_stride() {
+        let op = Pool::new(
+            PoolKind::Max,
+            &[attr("kernel_shape", &[2, 2]), attr("strides", &[0, 1])],
+        );
+        assert!(op.is_err());
+    }
+
+    #[test]
+    fn conv_infer_underflow_is_error() {
+        // A kernel taller than the (padded) input must not underflow; static
+        // `infer` returns `Err` rather than wrapping into a wrong shape.
+        let op = Conv::new(&[attr("kernel_shape", &[5, 5])]).unwrap();
+        let x = Some(vec![1usize, 1, 2, 2]);
+        let w = Some(vec![1usize, 1, 5, 5]);
+        assert!(op.infer(&[x, w]).is_err());
     }
 
     #[test]

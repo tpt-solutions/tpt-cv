@@ -11,7 +11,15 @@ keywords = ["computer-vision", "image-filtering", "convolution", "edge-detection
 categories = ["multimedia::images", "science::robotics", "no-std"]
 
 [dependencies]
-tpt-cv-core = { workspace = true }
+# Inlined (not `workspace = true`) so we can set `default-features = false`.
+# Cargo ignores a `default-features` override on a workspace-inherited
+# dependency, so the only way to make this crate build `no_std` (see the
+# `build (no_std filter)` CI job) is to declare the dependency directly.
+# `std`/`alloc` are re-enabled for host builds via the feature map below.
+tpt-cv-core = { path = "../tpt-cv-core", version = "0.1.0", default-features = false }
+# Pure-Rust (`no_std`-capable) math providing `f32::sqrt`/`atan2`/`exp` etc.
+# on bare-metal targets where `std`'s libm-backed float methods are absent.
+libm = { version = "0.2", default-features = false }
 
 [features]
 default = ["std", "alloc"]

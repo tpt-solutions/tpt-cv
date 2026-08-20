@@ -14,8 +14,14 @@ use tpt_cv_dnn::tensor::{DataType, Tensor};
 
 fn main() {
     // A = [[1,2,3],[4,5,6]], B = [[7,8],[9,10],[11,12]].
-    let a = Tensor::from_data(DataType::Float, &[2, 3], vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0]).unwrap();
-    let b = Tensor::from_data(DataType::Float, &[3, 2], vec![7.0, 8.0, 9.0, 10.0, 11.0, 12.0]).unwrap();
+    let a =
+        Tensor::from_data(DataType::Float, &[2, 3], vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0]).unwrap();
+    let b = Tensor::from_data(
+        DataType::Float,
+        &[3, 2],
+        vec![7.0, 8.0, 9.0, 10.0, 11.0, 12.0],
+    )
+    .unwrap();
 
     // Build the MatMul kernel and pre-allocated output.
     let op = ops::build("MatMul", &[]).unwrap();

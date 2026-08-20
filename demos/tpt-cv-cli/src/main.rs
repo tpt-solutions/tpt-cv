@@ -62,10 +62,7 @@ fn parse_args(args: &[String]) -> Args {
             i += 1;
         }
     }
-    Args {
-        positionals,
-        flags,
-    }
+    Args { positionals, flags }
 }
 
 fn get_flag(args: &Args, key: &str, default: &str) -> String {
@@ -192,7 +189,13 @@ fn cmd_edges(args: &Args) -> Result<(), String> {
     let src = buf_from_rgb(w, h, &data);
     let gray = rgb_to_gray(&src);
     let mut edges = ImageBuf::<u8, 1>::new(w, h);
-    if !canny(&gray.as_image(), low, high, sigma, &mut edges.as_image_mut()) {
+    if !canny(
+        &gray.as_image(),
+        low,
+        high,
+        sigma,
+        &mut edges.as_image_mut(),
+    ) {
         return Err("canny failed".into());
     }
     let out = gray_to_rgb(&edges);
@@ -306,7 +309,12 @@ fn cmd_warp(args: &Args) -> Result<(), String> {
     if !warp_perspective(&src.as_image(), &h_mat, &mut dst.as_image_mut()) {
         return Err("warp_perspective failed".into());
     }
-    save_rgb(output, ow, oh, dst.as_image().as_contiguous_slice().unwrap())?;
+    save_rgb(
+        output,
+        ow,
+        oh,
+        dst.as_image().as_contiguous_slice().unwrap(),
+    )?;
     println!("wrote {output} ({ow}x{oh}, perspective warp)");
     Ok(())
 }
@@ -329,11 +337,10 @@ fn cmd_infer(args: &Args) -> Result<(), String> {
     let (w, h, data) = load_rgb(input)?;
     let src = buf_from_rgb(w, h, &data);
     let tensor = bridge::image_to_nchw(&src.as_image(), true);
-    let input_name = inputs
-        .first()
-        .ok_or("model declares no inputs")?
-        .clone();
-    let outputs = session.run(&[(input_name, tensor)]).map_err(|e| format!("{e}"))?;
+    let input_name = inputs.first().ok_or("model declares no inputs")?.clone();
+    let outputs = session
+        .run(&[(input_name, tensor)])
+        .map_err(|e| format!("{e}"))?;
     for (i, out) in outputs.iter().enumerate() {
         let d = out.data();
         let n = d.len().min(16);

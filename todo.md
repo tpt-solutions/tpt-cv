@@ -153,28 +153,33 @@ concrete follow-ups from that review.
   the restriction is real (full warp reads outside-ROI pixels; ROI warp zero-fills).
 
 ### Security
-- [ ] Write `docs/security-audit-2026-08.md`: unsafe-block review (`tpt-cv-core::image`
-  pointer casts, `wgpu_real.rs` undocumented casts), ONNX operator/shape-inference
-  panic-on-malformed-input gaps (`ops.rs` `Conv`/`Pool`, `graph.rs::node_shapes`
-  unchecked indexing, div-by-zero, `usize` underflow/overflow in shape products vs.
-  disabled `overflow-checks`), the wasm32 `width*height*4` unchecked-multiplication size
-  check in the document-scanner demo, and wgpu buffer allocation inheriting unvalidated
-  shapes. *Report only this pass* — fixing `tpt-cv-dnn`/`tpt-cv-core` internals and
-  extending the `onnx_session` fuzz target to call `Session::run` are tracked as
-  follow-up recommendations in that doc, not done here.
+- [x] Write `docs/security-audit-2026-08.md`: unsafe-block review (`tpt-cv-core::image`
+   pointer casts, `wgpu_real.rs` undocumented casts), ONNX operator/shape-inference
+   panic-on-malformed-input gaps (`ops.rs` `Conv`/`Pool`, `graph.rs::node_shapes`
+   unchecked indexing, div-by-zero, `usize` underflow/overflow in shape products vs.
+   disabled `overflow-checks`), the wasm32 `width*height*4` unchecked-multiplication size
+   check in the document-scanner demo, and wgpu buffer allocation inheriting unvalidated
+   shapes. *Report only this pass* — the §6 follow-up recommendations are now **applied**
+   (see `docs/security-audit-2026-08.md` §7): `overflow-checks = true` in release, checked
+   arithmetic + `Err`-returning validation in `ops.rs`/`graph.rs`, `MAX_TENSOR_*` caps via
+   `validate_shape`, `as_bytes` bound to a sealed `ByteRepr` (u8-only), documented +
+   overflow-guarded `wgpu_real.rs` casts, the hardened/checked `document-scanner-wasm`
+   size check with a factored `decode_rgba_to_gray`, and the `onnx_session` fuzz target
+   extended to call `Session::run`.
 
 ### Adoption / tooling
-- [ ] Add runnable `examples/` to all 5 published crates (`tpt-cv-core`, `-filter`,
-  `-feature`, `-geo`, `-dnn`) — none exist today.
-- [ ] Enforce `#![deny(missing_docs)]` across all 5 published crates.
-- [ ] New CLI tool `demos/tpt-cv-cli` — `blur`/`edges`/`morph`/`features`/`warp`/`infer`
-  subcommands over PNG/JPEG files, so the library is usable without writing Rust.
-- [ ] `rust-toolchain.toml` (pin the verified stable toolchain) + `rust-version` MSRV
-  field on `[workspace.package]`.
-- [ ] `publish = false` on all demo crates (`document-scanner-wasm`, `defect-inspector`,
-  the new `tpt-cv-cli`).
-- [ ] `CONTRIBUTING.md` + root `.editorconfig`.
-- [ ] CI `fuzz-smoke` job: bounded-time run of the existing `onnx_parser`/`onnx_session`
-  fuzz targets as a continuous no-panic regression gate.
-- [ ] Bring `CHANGELOG.md`'s `[Unreleased]` section up to date with the actual Phases
-  0-4 work completed (it currently only lists "initial repository scaffolding").
+- [x] Add runnable `examples/` to all 5 published crates (`tpt-cv-core`, `-filter`,
+   `-feature`, `-geo`, `-dnn`) — `color_and_ops`, `edge_detection`, `orb_keypoints`,
+   `document_warp`, `matmul` respectively; `cargo build --workspace --examples` is green.
+- [x] Enforce `#![deny(missing_docs)]` across all 5 published crates.
+- [x] New CLI tool `demos/tpt-cv-cli` — `blur`/`edges`/`morph`/`features`/`warp`/`infer`
+   subcommands over PNG/JPEG files, so the library is usable without writing Rust.
+- [x] `rust-toolchain.toml` (pins the verified stable toolchain) + `rust-version` MSRV
+   field (`1.85.0`) on `[workspace.package]`.
+- [x] `publish = false` on all demo crates (`document-scanner-wasm`, `defect-inspector`,
+   `tpt-cv-cli`).
+- [x] `CONTRIBUTING.md` + root `.editorconfig`.
+- [x] CI `fuzz-smoke` job: bounded-time run of the existing `onnx_parser`/`onnx_session`
+   fuzz targets as a continuous no-panic regression gate (`.github/workflows/ci.yml`).
+- [x] Bring `CHANGELOG.md`'s `[Unreleased]` section up to date with the actual Phases
+   0-4 work completed.

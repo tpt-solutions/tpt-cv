@@ -17,8 +17,14 @@ fn main() {
 
     // RGB -> grayscale (writes into a caller-provided destination).
     let mut gray = ImageBuf::<u8, 1>::new(2, 1);
-    assert!(color::rgb_to_gray(&rgb.as_image(), &mut gray.as_image_mut()));
-    println!("grayscale: {:?}", gray.as_image().as_contiguous_slice().unwrap());
+    assert!(color::rgb_to_gray(
+        &rgb.as_image(),
+        &mut gray.as_image_mut()
+    ));
+    println!(
+        "grayscale: {:?}",
+        gray.as_image().as_contiguous_slice().unwrap()
+    );
     // Pure red (0.299*255 ≈ 76); pure green (0.587*255 ≈ 150).
 
     // Blend the gray image with itself at 0.5 (should be unchanged).
@@ -29,13 +35,19 @@ fn main() {
         0.5,
         &mut blended.as_image_mut(),
     );
-    println!("blended:   {:?}", blended.as_image().as_contiguous_slice().unwrap());
+    println!(
+        "blended:   {:?}",
+        blended.as_image().as_contiguous_slice().unwrap()
+    );
 
     // Saturating add of two near-overflow images.
     let a = ImageBuf::<u8, 1>::with_value(2, 1, 250);
     let b = ImageBuf::<u8, 1>::with_value(2, 1, 10);
     let mut sat = ImageBuf::<u8, 1>::new(2, 1);
     ops::add_sat(&a.as_image(), &b.as_image(), &mut sat.as_image_mut());
-    println!("add_sat:   {:?}", sat.as_image().as_contiguous_slice().unwrap());
+    println!(
+        "add_sat:   {:?}",
+        sat.as_image().as_contiguous_slice().unwrap()
+    );
     // 250 + 10 saturates to 255, never wraps.
 }

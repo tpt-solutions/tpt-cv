@@ -13,6 +13,52 @@ use tpt_cv_filter::edge::canny;
 use tpt_cv_geo::warp::{homography_quad_to_rect, warp_perspective};
 use wasm_bindgen::prelude::*;
 
+/// Hard upper bound on a single frame dimension, to keep the decode allocation
+/// bounded (`MAX_FRAME_DIM * MAX_FRAME_DIM * 4` bytes) and avoid an OOM/DoS from
+/// a hostile `getUserMedia`/JS caller.
+const MAX_FRAME_DIM: usize = 1 << 16;
+
+/// Decode an interleaved RGBA buffer into a single-channel `u8` grayscale
+/// image, applying the BT.601 luma weights.
+///
+/// This is a pure function (no `wasm-bindgen` boundary, no `alloc`-only
+/// dependencies beyond [`ImageBuf`]) so it can be unit-tested and fuzzed
+/// independently of the browser. It validates the `width`/`height` against the
+/// buffer length using checked multiplication before allocating, and rejects
+/// dimensions that would drive an oversized allocation.
+pub fn decode_rgba_to_gray(
+    rgba_data: &[u8],
+    width: usize,
+    height: usize,
+) -> Result<ImageBuf<u8, 1>, &'static str> {
+    if width == 0 || height == 0 {
+        return Err("frame dimensions must be non-zero");
+    }
+    if width > MAX_FRAME_DIM || height > MAX_FRAME_DIM {
+        return Err("frame dimension exceeds maximum");
+    }
+    let needed = width
+        .checked_mul(height)
+        .and_then(|v| v.checked_mul(4))
+        .ok_or("frame size overflows usize")?;
+    if rgba_data.len() != needed {
+        return Err("rgba buffer length does not match width*height*4");
+    }
+    let mut gray = ImageBuf::<u8, 1>::new(width, height);
+    for y in 0..height {
+        for x in 0..width {
+            let idx = (y * width + x) * 4;
+            let r = rgba_data[idx] as f32;
+            let g = rgba_data[idx + 1] as f32;
+            let b = rgba_data[idx + 2] as f32;
+            // BT.601 luma
+            let y_val = (0.299 * r + 0.587 * g + 0.114 * b) as u8;
+            gray.as_image_mut().set_pixel(x, y, Pixel::new([y_val]));
+        }
+    }
+    Ok(gray)
+}
+
 /// Initialize the WASM module (panic hook for better error messages).
 #[wasm_bindgen]
 pub fn init() {
@@ -26,23 +72,7 @@ pub fn init() {
 /// Output: JSON string with detected document corners and warped image data.
 #[wasm_bindgen]
 pub fn process_frame(rgba_data: &[u8], width: usize, height: usize) -> Result<String, JsValue> {
-    if rgba_data.len() != width * height * 4 {
-        return Err(JsValue::from_str("Invalid input data length"));
-    }
-
-    // Convert RGBA to grayscale
-    let mut gray = ImageBuf::<u8, 1>::new(width, height);
-    for y in 0..height {
-        for x in 0..width {
-            let idx = (y * width + x) * 4;
-            let r = rgba_data[idx] as f32;
-            let g = rgba_data[idx + 1] as f32;
-            let b = rgba_data[idx + 2] as f32;
-            // BT.601 luma
-            let y_val = (0.299 * r + 0.587 * g + 0.114 * b) as u8;
-            gray.as_image_mut().set_pixel(x, y, Pixel::new([y_val]));
-        }
-    }
+    let gray = decode_rgba_to_gray(rgba_data, width, height).map_err(JsValue::from_str)?;
 
     // Gaussian blur
     let mut blurred = ImageBuf::<u8, 1>::new(width, height);
@@ -187,7 +217,10 @@ pub fn process_frame(rgba_data: &[u8], width: usize, height: usize) -> Result<St
 /// Decode barcodes from a grayscale image.
 #[wasm_bindgen]
 pub fn decode_barcodes(gray_data: &[u8], width: usize, height: usize) -> Result<String, JsValue> {
-    if gray_data.len() != width * height {
+    let needed = width
+        .checked_mul(height)
+        .ok_or_else(|| JsValue::from_str("frame size overflows usize"))?;
+    if gray_data.len() != needed {
         return Err(JsValue::from_str("Invalid input data length"));
     }
 
@@ -304,5 +337,22 @@ mod tests {
             "decoded texts: {:?}",
             texts
         );
+    }
+
+    #[test]
+    fn decode_rgba_to_gray_validation() {
+        // Wrong buffer length is rejected.
+        let bad = vec![0u8; 10];
+        assert!(decode_rgba_to_gray(&bad, 2, 2).is_err());
+        // Overflowing dimensions are rejected (checked multiplication).
+        let tiny = vec![0u8; 4];
+        assert!(decode_rgba_to_gray(&tiny, usize::MAX, usize::MAX).is_err());
+        // Zero dimension is rejected.
+        assert!(decode_rgba_to_gray(&[], 0, 4).is_err());
+        // Valid frame decodes to a same-size grayscale image.
+        let rgba = make_rgba(2, 3, |_, _| [10, 20, 30]);
+        let gray = decode_rgba_to_gray(&rgba, 2, 3).unwrap();
+        assert_eq!(gray.width(), 2);
+        assert_eq!(gray.height(), 3);
     }
 }

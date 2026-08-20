@@ -81,6 +81,40 @@ impl DataType {
     }
 }
 
+/// Hard upper bound on tensor rank accepted by the runtime. Real inference
+/// models use rank <= ~5; this guards against pathological/malformed shapes
+/// that would otherwise drive unbounded allocation or O(n) index math.
+pub const MAX_TENSOR_RANK: usize = 16;
+
+/// Hard upper bound on total element count accepted by the runtime.
+///
+/// This also keeps derived byte sizes (`element_count * 4`) within `usize` on
+/// 32-bit targets (`MAX_TENSOR_ELEMENTS * 4 <= usize::MAX`), preventing the
+/// `wasm32`/`wgpu` buffer-allocation overflow noted in the security audit.
+pub const MAX_TENSOR_ELEMENTS: usize = 1 << 28;
+
+/// Validate a tensor shape: rank and total element count must be within the
+/// runtime caps. The element-count product uses checked arithmetic so a
+/// malformed/overflowing shape is rejected with [`DnnError::ShapeMismatch`]
+/// instead of wrapping into a wrong (tiny or huge) size.
+pub fn validate_shape(shape: &[usize]) -> Result<()> {
+    if shape.len() > MAX_TENSOR_RANK {
+        return Err(DnnError::ShapeMismatch("tensor rank exceeds maximum"));
+    }
+    let mut total: usize = 1;
+    for &d in shape {
+        total = total
+            .checked_mul(d)
+            .ok_or(DnnError::ShapeMismatch("tensor shape product overflows"))?;
+    }
+    if total > MAX_TENSOR_ELEMENTS {
+        return Err(DnnError::ShapeMismatch(
+            "tensor element count exceeds maximum",
+        ));
+    }
+    Ok(())
+}
+
 /// A dense, C-contiguous `f32` tensor with an explicit shape and element type.
 ///
 /// Strides are stored but the buffer is always row-major packed, so
@@ -97,6 +131,7 @@ pub struct Tensor {
 impl Tensor {
     /// Create an uninitialized (zeroed) tensor of `shape`.
     pub fn new(dtype: DataType, shape: &[usize]) -> Self {
+        debug_assert!(validate_shape(shape).is_ok(), "tensor shape out of bounds");
         let len: usize = shape.iter().product();
         Tensor {
             dtype,
@@ -320,5 +355,34 @@ impl Tensor {
             }
         }
         m
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validate_shape_accepts_caps() {
+        assert!(validate_shape(&[1, 3, 224, 224]).is_ok());
+        assert!(validate_shape(&[]).is_ok());
+    }
+
+    #[test]
+    fn validate_shape_rejects_over_rank() {
+        let rank17: Vec<usize> = vec![1; MAX_TENSOR_RANK + 1];
+        assert!(validate_shape(&rank17).is_err());
+    }
+
+    #[test]
+    fn validate_shape_rejects_over_count() {
+        assert!(validate_shape(&[MAX_TENSOR_ELEMENTS + 1]).is_err());
+    }
+
+    #[test]
+    fn validate_shape_rejects_product_overflow() {
+        // product of `usize::MAX` copies overflows `usize`.
+        let shape = [usize::MAX, usize::MAX];
+        assert!(validate_shape(&shape).is_err());
     }
 }

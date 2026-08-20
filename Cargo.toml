@@ -33,6 +33,12 @@ tpt-cv-dnn = { path = "crates/tpt-cv-dnn", version = "0.1.0" }
 [profile.release]
 lto = "thin"
 opt-level = 3
+# Trap on integer overflow/underflow instead of silently wrapping. This turns
+# malformed-model arithmetic into a controlled `panic!` (which the fuzz
+# `no-panic` gate would still catch), but the runtime additionally validates
+# shapes/arithmetic up front and returns `Err` before reaching overflow (see
+# `tpt-cv-dnn` `validate_shape` and operator `infer`/`run` hardening).
+overflow-checks = true
 
 [profile.bench]
 lto = true

@@ -173,3 +173,52 @@ that flow from (a) the parsed model and (b) caller-supplied inputs:
    checked multiplication before allocating; factor the decode into a pure
    `#[no_std]` function and **extend the `onnx_session` fuzz target to call
    `Session::run`**, closing the gap noted in the Phase 5 audit item.
+
+---
+
+## 7. Status — recommendations applied (2026-08 hardening pass)
+
+All six recommendations above were implemented and verified (`cargo build`,
+`cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`,
+`cargo fmt --all --check`, `cargo doc --no-deps --workspace`, and the
+`wasm32-unknown-unknown` core/filter/geo build all pass):
+
+1. `overflow-checks = true` added to `[profile.release]` in the workspace
+   `Cargo.toml`.
+2. `Conv`/`Pool` `infer`/`run` (`ops.rs`) now validate operator attributes at
+   `build` time (kernel/strides/dilations > 0, `group` divides channels, weight
+   shape matches, step ≠ 0) and compute output extents with `checked_*`
+   arithmetic, returning `Err(DnnError::ShapeMismatch/ValueError)` on underflow,
+   div-by-zero, or mismatch instead of panicking. `graph.rs::node_shapes`
+   likewise validates `Reshape`/`Slice`/`Resize` casts (finite scales, step ≠ 0,
+   resolved `-1` in `Reshape`) and rejects bad shapes.
+3. `tensor.rs` adds `MAX_TENSOR_RANK` (16) and `MAX_TENSOR_ELEMENTS` (2²⁸)
+   caps with a `validate_shape` helper; shapes are validated at
+   `Graph::from_model` (initializers) and in every `node_shapes` output and
+   operator `infer`. `MAX_TENSOR_ELEMENTS * 4` stays within `usize` even on
+   32-bit targets.
+4. `as_bytes` in `tpt-cv-core` is now bounded on a sealed `ByteRepr` marker
+   trait implemented only for `u8` (`pixel.rs`), so non-byte element types
+   cannot reach the `align_to::<u8>()` view.
+5. `wgpu_real.rs` gained a module-level SAFETY note explaining the `f32 → u8`
+   byte view, and every `len * 4` byte-size computation now uses
+   `checked_mul(4)` (guarded by the §3 tensor-size caps).
+6. `demos/document-scanner-wasm` validates `width`/`height` against a
+   `MAX_FRAME_DIM` cap and uses checked multiplication before allocating, and
+   the RGBA→grayscale path is factored into a pure, testable
+   `decode_rgba_to_gray` function (with a unit test). The `onnx_session` fuzz
+   target now drives `Session::run` with small well-formed inputs, exercising
+   the executor on adversarial models (shape mismatches return `Err`, never
+   panic).
+
+**Residual note (now resolved):** the documented
+`cargo build -p tpt-cv-filter --no-default-features --target
+thumbv7em-none-eabihf` CI command originally failed to compile `tpt-cv-core`
+for the bare-metal target because the filter's `tpt-cv-core` dependency pulled
+in default (`std`) features (`default-features` cannot be overridden on a
+workspace-inherited dependency — Cargo ignores the local override). This was
+fixed separately from the hardening pass: `tpt-cv-filter`'s `tpt-cv-core`
+dependency is now declared inline with `default-features = false`, and the
+filter's bare-metal `no_std` path uses the pure-Rust `libm` crate
+(`sqrtf`/`atan2f`/`expf`/`floorf`) for float math that `std`'s libm-backed
+methods do not provide. The `build (no_std filter)` CI job now passes.

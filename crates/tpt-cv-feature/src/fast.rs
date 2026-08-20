@@ -145,11 +145,9 @@ pub fn fast_corners<T: Sample>(
 
                     // Find if there's a corner at this neighbor with higher score
                     for j in 0..corners.len() {
-                        if i != j && corners[j].x == nx && corners[j].y == ny {
-                            if scores[j] > score {
-                                is_max = false;
-                                break;
-                            }
+                        if i != j && corners[j].x == nx && corners[j].y == ny && scores[j] > score {
+                            is_max = false;
+                            break;
                         }
                     }
                     if !is_max {
@@ -289,11 +287,9 @@ pub fn fast_corners_with_scores<T: Sample>(
                     let ny = p.y + dy;
 
                     for j in 0..corners.len() {
-                        if i != j && corners[j].x == nx && corners[j].y == ny {
-                            if scores[j] > score {
-                                is_max = false;
-                                break;
-                            }
+                        if i != j && corners[j].x == nx && corners[j].y == ny && scores[j] > score {
+                            is_max = false;
+                            break;
                         }
                     }
                     if !is_max {

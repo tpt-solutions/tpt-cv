@@ -8,6 +8,17 @@
 //! multiply, pooling, batch-norm, softmax). Operators without a GPU kernel
 //! (Reshape, Transpose, Concat, Slice, Resize, NMS) are computed on the CPU
 //! and uploaded, so the GPU path always agrees with the CPU path.
+//!
+//! # Safety of the `f32` → `u8` byte views
+//!
+//! Several helpers re-interpret an `f32` slice as raw bytes for
+//! `queue.write_buffer` via `slice::from_raw_parts(data.as_ptr() as *const u8,
+//! data.len() * 4)`. This is sound because `f32` is 4 bytes and has alignment
+//! `4 >= 1` (the alignment of `u8`), so the pointer/length are valid for a
+//! `u8` view and `len * 4` is the correct byte count. The `len * 4` product is
+//! additionally bounded by the tensor size caps enforced in `tensor.rs`
+//! (`MAX_TENSOR_ELEMENTS * 4` fits in `usize` even on 32-bit targets), so it
+//! cannot overflow.
 
 use crate::backend::Backend;
 use crate::error::{DnnError, Result};
@@ -72,7 +83,11 @@ mod gpu {
         fn storage_buf(&self, data: &[f32], _read_write: bool) -> wgpu::Buffer {
             let buf = self.device.create_buffer(&wgpu::BufferDescriptor {
                 label: None,
-                size: (data.len() * 4).max(16) as u64,
+                size: (data
+                    .len()
+                    .checked_mul(4)
+                    .expect("tensor byte size overflow"))
+                .max(16) as u64,
                 usage: wgpu::BufferUsages::STORAGE
                     | wgpu::BufferUsages::COPY_DST
                     | wgpu::BufferUsages::COPY_SRC,
@@ -90,7 +105,7 @@ mod gpu {
         fn output_buf(&self, numel: usize) -> wgpu::Buffer {
             self.device.create_buffer(&wgpu::BufferDescriptor {
                 label: None,
-                size: (numel * 4).max(16) as u64,
+                size: (numel.checked_mul(4).expect("tensor byte size overflow")).max(16) as u64,
                 usage: wgpu::BufferUsages::STORAGE
                     | wgpu::BufferUsages::COPY_DST
                     | wgpu::BufferUsages::COPY_SRC,
@@ -101,7 +116,11 @@ mod gpu {
         fn params_buf(&self, params: &[f32]) -> wgpu::Buffer {
             let buf = self.device.create_buffer(&wgpu::BufferDescriptor {
                 label: None,
-                size: (params.len() * 4).max(16) as u64,
+                size: (params
+                    .len()
+                    .checked_mul(4)
+                    .expect("tensor byte size overflow"))
+                .max(16) as u64,
                 usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             });
@@ -115,7 +134,7 @@ mod gpu {
         }
 
         fn readback(&self, buf: &wgpu::Buffer, len: usize) -> Result<Vec<f32>> {
-            let size = (len * 4).max(4) as u64;
+            let size = (len.checked_mul(4).expect("tensor byte size overflow")).max(4) as u64;
             let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
                 label: None,
                 size,

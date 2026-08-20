@@ -164,13 +164,17 @@ pub fn gradient_magnitude<T: Sample>(
             let ar = a.row_mut(y);
             for x in 0..w {
                 let (dx, dy) = (gxr[x], gyr[x]);
-                mr[x] = (dx * dx + dy * dy).sqrt();
-                ar[x] = dy.atan2(dx).rem_euclid(core::f32::consts::PI);
+                mr[x] = libm::sqrtf(dx * dx + dy * dy);
+                let a = libm::atan2f(dy, dx);
+                let pi = core::f32::consts::PI;
+                // `rem_euclid` is unavailable in `no_std`; emulate it with
+                // `floor` (which `core` provides) to keep the angle in [0, PI).
+                ar[x] = a - libm::floorf(a / pi) * pi;
             }
         } else {
             for x in 0..w {
                 let (dx, dy) = (gxr[x], gyr[x]);
-                mr[x] = (dx * dx + dy * dy).sqrt();
+                mr[x] = libm::sqrtf(dx * dx + dy * dy);
             }
         }
     }

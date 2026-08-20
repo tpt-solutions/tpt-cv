@@ -23,7 +23,11 @@ fn main() {
     let h = homography_quad_to_rect(&quad, 10.0, 10.0).unwrap();
 
     let mut dst = ImageBuf::<u8, 1>::new(10, 10);
-    assert!(warp_perspective(&src.as_image(), &h, &mut dst.as_image_mut()));
+    assert!(warp_perspective(
+        &src.as_image(),
+        &h,
+        &mut dst.as_image_mut()
+    ));
 
     let lit: usize = dst
         .as_image()

@@ -154,7 +154,7 @@ pub fn gaussian_kernel(sigma: f32, radius: usize) -> alloc::vec::Vec<f32> {
                 0.0
             }
         } else {
-            (-(d * d) / (2.0 * sigma2)).exp()
+            libm::expf(-(d * d) / (2.0 * sigma2))
         };
         *v = e;
         sum += e;
