@@ -1,8 +1,21 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! `tpt-cv-geo` — camera calibration, homography, and epipolar geometry.
+//!
+//! # Example
+//!
+//! ```
+//! use tpt_cv_geo::homography::{estimate_homography, apply_homography};
+//!
+//! let src = [[0.0f32, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+//! let dst = [[5.0, 3.0], [15.0, 3.0], [15.0, 13.0], [5.0, 13.0]];
+//! let h = estimate_homography(&src, &dst).unwrap();
+//! let p = apply_homography(&h, 2.0, 2.0);
+//! assert!((p.0 - 7.0).abs() < 1e-3 && (p.1 - 5.0).abs() < 1e-3);
+//! ```
 
 #![deny(unsafe_op_in_unsafe_fn)]
+#![deny(missing_docs)]
 // Dense linear-algebra helpers in this crate index fixed-size matrices with
 // explicit `i * 3 + j` loops; `needless_range_loop`/`manual_memcpy` fire on that
 // idiomatic style, so they are allowed crate-wide.

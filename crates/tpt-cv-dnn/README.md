@@ -1,0 +1,124 @@
+# tpt-cv-dnn
+
+A clean-room ONNX inference runtime for the
+[`tpt-cv`](https://github.com/tpt-solutions/tpt-cv) computer-vision framework.
+
+`100% pure Rust`, `no_std`-capable, **zero** `protobuf` / `onnx` FFI, MIT **or**
+Apache-2.0. Runs a pragmatic subset of the ONNX operator set with a CPU/SIMD
+kernel backend and an optional `wgpu` GPU compute backend. Built on
+[`tpt-cv-core`](../tpt-cv-core).
+
+## Why
+
+Running neural networks shouldn't mean linking a multi-megabyte C++ runtime.
+`tpt-cv-dnn` parses the ONNX wire format by hand (varint + length-delimited
+fields, no `protobuf` dependency) and executes a small, well-defined operator
+subset through a pluggable backend trait — so the same model runs on a server
+(CPU/SIMD) or in the browser (`wgpu`).
+
+## Features
+
+| Feature     | Default | Description                                                        |
+|-------------|---------|--------------------------------------------------------------------|
+| `std`       | yes     | `Session::from_file` and `std::error::Error` support.              |
+| `alloc`     | yes     | Owned model/compute buffers.                                       |
+| `cpu`       | yes     | CPU/SIMD inference kernels.                                        |
+| `portable-simd` | no  | Nightly-only SIMD fast path; scalar fallback always present.       |
+| `gpu`       | no      | Enables the uniform `WgpuBackend` selection API.                   |
+| `real-gpu`  | no      | Links `wgpu` + `pollster` and dispatches real compute-shader kernels. |
+
+## Quick start
+
+```rust
+use tpt_cv_dnn::{Session, Tensor, DataType};
+
+// Construct a tensor directly (the runtime stores activations as f32).
+let input = Tensor::from_data(DataType::Float, &[1, 3, 224, 224], {
+    let mut v = vec![0.0f32; 1 * 3 * 224 * 224];
+    v[0] = 1.0;
+    v
+}).unwrap();
+assert_eq!(input.numel(), 1 * 3 * 224 * 224);
+
+// Load and run an ONNX model (requires the `std` feature for file I/O).
+#[cfg(feature = "std")]
+fn run_model(path: &str) -> tpt_cv_dnn::Result<Vec<Tensor>> {
+    let session = Session::from_file(path)?;
+    let name = session.input_names()[0].clone();
+    let outputs = session.run(&[(name, input.clone())])?;
+    Ok(outputs)
+}
+```
+
+## What's inside
+
+### `onnx` — clean-room protobuf decoder
+
+A dependency-free decoder for the `ModelProto` / `GraphProto` / `NodeProto` /
+`TensorProto` / `AttributeProto` messages this runtime needs. Only `raw_data`
+(little-endian) and `float_data` tensor payloads are materialized; weights are
+almost always stored that way by exporters. Adversarial/truncated bytes surface
+as `Err`, never as a panic or UB.
+
+### `tensor` — N-dimensional tensors
+
+Dense, C-contiguous `f32` tensors with an explicit shape and an ONNX element
+type tag (`DataType`). Supports `reshape` (with `-1` inference), `transpose`,
+NCHW↔NHWC layout conversion, and `max_abs_diff` for parity testing.
+
+### `ops` — operator kernels
+
+A pragmatic ONNX subset, implemented CPU-first with an optional `portable-simd`
+fast path: `Relu`, `LeakyRelu`, `Sigmoid`, `Conv` (groups, dilation, pads,
+auto_pad), `MaxPool` / `AveragePool`, `BatchNormalization`, `Gemm`, `MatMul`
+(numpy-broadcast semantics), `Softmax`, `Reshape`, `Transpose`, `Concat`,
+`Slice`, `Resize` (nearest/linear), and `NonMaxSuppression`. Each kernel
+implements the `Operator` trait (compute + static shape inference) so the graph
+executor treats them uniformly.
+
+### `graph` — the inference graph
+
+`Graph` holds nodes, initializers, and I/O names, topologically orders them
+(Kahn), and executes on CPU via a shared `execute_with` driver that the GPU
+backend reuses (differing only in how each node is computed).
+
+### `backend` — compute backends
+
+`Backend` is a `Send + Sync` trait; `CpuBackend` runs the graph directly, and
+`WgpuBackend` (feature `gpu`) dispatches compute-shader kernels, falling back
+to CPU for unsupported operators. `select_backend` picks the best available
+device.
+
+```rust
+use tpt_cv_dnn::{Session, CpuBackend};
+
+// Force a specific backend instead of letting `select_backend` decide.
+let bytes: &[u8] = &[]; // real model bytes go here
+# let _ = (bytes, CpuBackend::new());
+// let session = Session::from_bytes_with_backend(bytes, Box::new(CpuBackend::new()))?;
+```
+
+### `error` — `DnnError`
+
+A single error enum covering invalid models, unsupported operators,
+shape mismatches, inference failures, and device errors — implements
+`std::error::Error` under the `std` feature.
+
+## Supported operators
+
+| Op                  | Notes                                              |
+|---------------------|----------------------------------------------------|
+| `Relu` / `LeakyRelu` / `Sigmoid` | activations                          |
+| `Conv`              | NCHW, groups, dilation, `auto_pad`, optional bias |
+| `MaxPool` / `AveragePool` | NCHW, `ceil_mode`                      |
+| `BatchNormalization`| inference mode                                     |
+| `Gemm` / `MatMul`   | `transA/B`, numpy broadcast                        |
+| `Softmax`           | axis-aware                                         |
+| `Reshape` / `Transpose` / `Concat` / `Slice` | shape ops              |
+| `Resize`            | nearest / linear, `scales` or `sizes`              |
+| `NonMaxSuppression` | detection post-processing                          |
+
+## License
+
+Dual-licensed under MIT OR Apache-2.0. Copyright (c) 2026 TPT Solutions.
+See [LICENSE-MIT](../LICENSE-MIT) and [LICENSE-APACHE](../LICENSE-APACHE).

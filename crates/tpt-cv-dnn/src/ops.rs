@@ -24,27 +24,37 @@ pub trait Operator: Send + Sync {
 
     // Attribute accessors used by the GPU backend to reconstruct kernel
     // parameters. Default to "unknown" so callers fall back to CPU.
+    /// Operator-specific scalar parameter, surfaced for the GPU backend.
+    /// Returns `None` by default.
     fn op_alpha(&self) -> Option<f32> {
         None
     }
+    /// Numerical stability epsilon (e.g. `BatchNormalization`).
+    /// Returns `None` by default.
     fn op_epsilon(&self) -> Option<f32> {
         None
     }
+    /// Reduction/softmax axis as a signed index. Returns `None` by default.
     fn op_axis(&self) -> Option<isize> {
         None
     }
+    /// Convolution/pooling kernel shape `(height, width)`. Returns `None`.
     fn op_kernel_shape(&self) -> Option<(usize, usize)> {
         None
     }
+    /// Convolution/pooling strides `(height, width)`. Returns `None` by default.
     fn op_strides(&self) -> Option<(usize, usize)> {
         None
     }
+    /// Leading padding amount. Returns `None` by default.
     fn op_pads(&self) -> Option<usize> {
         None
     }
+    /// Grouped-convolution group count. Returns `None` by default.
     fn op_group(&self) -> Option<usize> {
         None
     }
+    /// Auto-pad mode string (e.g. `"SAME_UPPER"`). Empty by default.
     fn op_auto_pad(&self) -> alloc::string::String {
         alloc::string::String::new()
     }
@@ -91,6 +101,7 @@ fn attr_ints(attrs: &[Attribute], name: &str) -> Vec<i64> {
 // Activations
 // ---------------------------------------------------------------------------
 
+/// Rectified Linear Unit activation: `max(0, x)`.
 pub struct Relu;
 impl Operator for Relu {
     fn op_type(&self) -> &'static str {
@@ -113,10 +124,12 @@ impl Operator for Relu {
     }
 }
 
+/// Leaky ReLU activation: `x` if `x > 0`, else `alpha * x`.
 pub struct LeakyRelu {
     alpha: f32,
 }
 impl LeakyRelu {
+    /// Build a LeakyRelu from parsed ONNX attributes (`alpha`, default 0.01).
     pub fn new(attrs: &[Attribute]) -> Self {
         LeakyRelu {
             alpha: attr_float(attrs, "alpha", 0.01),
@@ -147,6 +160,7 @@ impl Operator for LeakyRelu {
     }
 }
 
+/// Logistic sigmoid activation: `1 / (1 + exp(-x))`.
 pub struct Sigmoid;
 impl Operator for Sigmoid {
     fn op_type(&self) -> &'static str {
@@ -173,6 +187,7 @@ impl Operator for Sigmoid {
 // 2D convolution (NCHW)
 // ---------------------------------------------------------------------------
 
+/// 2D convolution (NCHW) kernel, with grouped/depthwise and dilation support.
 #[derive(Clone)]
 pub struct Conv {
     kernel_shape: Vec<usize>,
@@ -184,6 +199,7 @@ pub struct Conv {
 }
 
 impl Conv {
+    /// Build a convolution kernel from parsed ONNX attributes.
     pub fn new(attrs: &[Attribute]) -> Result<Self> {
         let kernel_shape = if let Some(a) = attr(attrs, "kernel_shape") {
             a.ints_usize()
@@ -337,6 +353,7 @@ impl Operator for Conv {
 // Pooling (Max/Average), 2D NCHW
 // ---------------------------------------------------------------------------
 
+/// 2D pooling (max or average) kernel over NCHW tensors.
 pub struct Pool {
     op: PoolKind,
     kernel_shape: Vec<usize>,
@@ -346,13 +363,17 @@ pub struct Pool {
     ceil_mode: usize,
 }
 
+/// The pooling reduction applied by [`Pool`].
 #[derive(Clone, Copy)]
 pub enum PoolKind {
+    /// Maximum over the window.
     Max,
+    /// Arithmetic mean over the window.
     Average,
 }
 
 impl Pool {
+    /// Build a pooling kernel of the given `kind` from parsed ONNX attributes.
     pub fn new(kind: PoolKind, attrs: &[Attribute]) -> Result<Self> {
         let kernel_shape = attr(attrs, "kernel_shape")
             .map(|a| a.ints_usize())
@@ -495,10 +516,12 @@ impl Pool {
 // Batch Normalization (inference)
 // ---------------------------------------------------------------------------
 
+/// Inference-mode batch normalization: `(x - mean) / sqrt(var + eps) * scale + bias`.
 pub struct BatchNorm {
     epsilon: f32,
 }
 impl BatchNorm {
+    /// Build batch normalization from parsed ONNX attributes (`epsilon`).
     pub fn new(attrs: &[Attribute]) -> Self {
         BatchNorm {
             epsilon: attr_float(attrs, "epsilon", 1e-5),
@@ -543,6 +566,7 @@ impl Operator for BatchNorm {
 // Gemm / MatMul
 // ---------------------------------------------------------------------------
 
+/// General matrix multiplication `alpha * A' * B' + beta * C` (`Gemm`).
 pub struct Gemm {
     alpha: f32,
     beta: f32,
@@ -550,6 +574,7 @@ pub struct Gemm {
     trans_b: bool,
 }
 impl Gemm {
+    /// Build a `Gemm` kernel from parsed ONNX attributes.
     pub fn new(attrs: &[Attribute]) -> Self {
         Gemm {
             alpha: attr_float(attrs, "alpha", 1.0),
@@ -629,6 +654,7 @@ impl Operator for Gemm {
     }
 }
 
+/// Matrix multiplication (`MatMul`); broadcast-compatible over batch dims.
 pub struct MatMul;
 impl Operator for MatMul {
     fn op_type(&self) -> &'static str {
@@ -783,10 +809,12 @@ fn operand_batch_index(bcast: &[usize], sb: &[usize], n: usize) -> usize {
 // Softmax
 // ---------------------------------------------------------------------------
 
+/// Softmax activation over a specified axis.
 pub struct Softmax {
     axis: isize,
 }
 impl Softmax {
+    /// Build a softmax kernel from parsed ONNX attributes (`axis`, default 1).
     pub fn new(attrs: &[Attribute]) -> Self {
         Softmax {
             axis: attr_int(attrs, "axis", 1) as isize,
@@ -845,6 +873,7 @@ impl Operator for Softmax {
 // Reshape / Transpose / Concat / Slice
 // ---------------------------------------------------------------------------
 
+/// Reshape: reinterpret the input tensor's data under a new shape.
 pub struct Reshape;
 impl Operator for Reshape {
     fn op_type(&self) -> &'static str {
@@ -863,10 +892,12 @@ impl Operator for Reshape {
     }
 }
 
+/// Transpose: permute tensor axes according to `perm`.
 pub struct Transpose {
     perm: Vec<usize>,
 }
 impl Transpose {
+    /// Build a transpose kernel from parsed ONNX attributes (`perm`).
     pub fn new(attrs: &[Attribute]) -> Self {
         let perm = attr_ints(attrs, "perm")
             .iter()
@@ -899,10 +930,12 @@ impl Operator for Transpose {
     }
 }
 
+/// Concatenate a list of tensors along a single axis.
 pub struct Concat {
     axis: isize,
 }
 impl Concat {
+    /// Build a concatenation kernel from parsed ONNX attributes (`axis`).
     pub fn new(attrs: &[Attribute]) -> Self {
         Concat {
             axis: attr_int(attrs, "axis", 1) as isize,
@@ -964,6 +997,7 @@ impl Operator for Concat {
     }
 }
 
+/// Slice: extract a sub-tensor using starts/ends/axes/steps inputs.
 pub struct Slice;
 impl Operator for Slice {
     fn op_type(&self) -> &'static str {
@@ -1054,11 +1088,13 @@ fn fill_slice(
 // Resize (nearest / linear), supports `scales` or `sizes`
 // ---------------------------------------------------------------------------
 
+/// Resize: resample a tensor by `scales` or `sizes` (nearest/linear).
 pub struct Resize {
     mode: alloc::string::String,
     coord: alloc::string::String,
 }
 impl Resize {
+    /// Build a resize kernel from parsed ONNX attributes.
     pub fn new(attrs: &[Attribute]) -> Self {
         Resize {
             mode: attr_str(attrs, "mode", "nearest"),
@@ -1185,6 +1221,7 @@ fn sample_bilinear(xd: &[f32], shape: &[usize], c: usize, y: f32, x: f32) -> f32
 // NonMaxSuppression (detection post-processing)
 // ---------------------------------------------------------------------------
 
+/// Non-maximum suppression for detection post-processing.
 pub struct NonMaxSuppression;
 impl Operator for NonMaxSuppression {
     fn op_type(&self) -> &'static str {

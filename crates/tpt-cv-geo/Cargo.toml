@@ -6,9 +6,9 @@ edition.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
-readme.workspace = true
-keywords.workspace = true
-categories.workspace = true
+readme = "README.md"
+keywords = ["computer-vision", "camera-calibration", "homography", "geometry", "no_std"]
+categories = ["science::robotics", "multimedia::images", "no-std"]
 
 [dependencies]
 tpt-cv-core = { workspace = true }

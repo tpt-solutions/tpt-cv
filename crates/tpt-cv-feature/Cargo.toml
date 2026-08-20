@@ -6,15 +6,15 @@ edition.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
-readme.workspace = true
-keywords.workspace = true
-categories.workspace = true
+readme = "README.md"
+keywords = ["computer-vision", "keypoint", "orb", "feature-matching", "no_std"]
+categories = ["multimedia::images", "science::robotics", "no-std"]
 
 [dependencies]
 tpt-cv-core = { workspace = true }
 
 [features]
-default = ["std"]
+default = ["std", "alloc"]
 std = ["tpt-cv-core/std"]
 alloc = ["tpt-cv-core/alloc"]
 

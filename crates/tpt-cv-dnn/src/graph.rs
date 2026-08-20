@@ -14,12 +14,16 @@ use alloc::vec::Vec;
 
 /// A single graph node: a kernel plus its input/output value names.
 pub struct GraphNode {
+    /// The operator kernel to execute.
     pub op: Box<dyn Operator>,
+    /// Names of the input values (tensors) consumed by this node.
     pub inputs: Vec<String>,
+    /// Names of the output values (tensors) produced by this node.
     pub outputs: Vec<String>,
 }
 
 impl GraphNode {
+    /// The operator type name (e.g. `"Conv"`, `"Relu"`).
     pub fn op_type(&self) -> &'static str {
         self.op.op_type()
     }
@@ -27,9 +31,13 @@ impl GraphNode {
 
 /// A compiled inference graph.
 pub struct Graph {
+    /// Topologically-ordered compute nodes.
     pub nodes: Vec<GraphNode>,
+    /// Names of the graph's input values.
     pub inputs: Vec<String>,
+    /// Names of the graph's output values.
     pub outputs: Vec<String>,
+    /// Constant tensors (weights/biases) keyed by value name.
     pub initializers: BTreeMap<String, Tensor>,
 }
 

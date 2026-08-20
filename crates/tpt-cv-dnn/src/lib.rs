@@ -22,9 +22,20 @@
 //! # #[cfg(not(feature = "std"))]
 //! # fn main() {}
 //! ```
+//!
+//! # Example
+//!
+//! ```
+//! use tpt_cv_dnn::{Tensor, DataType};
+//!
+//! let t = Tensor::from_data(DataType::Float, &[2, 2], vec![1.0, 2.0, 3.0, 4.0]).unwrap();
+//! assert_eq!(t.numel(), 4);
+//! assert_eq!(t.shape(), &[2, 2]);
+//! ```
 
 #![cfg_attr(not(feature = "std"), no_std)]
 #![cfg_attr(feature = "portable-simd", feature(portable_simd))]
+#![deny(missing_docs)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
 extern crate alloc;

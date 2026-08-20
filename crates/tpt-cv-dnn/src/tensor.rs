@@ -14,15 +14,25 @@ use alloc::vec::Vec;
 /// The element types the parser understands. Only `Float` participates in math.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DataType {
+    /// 32-bit floating point. The only type that participates in math.
     Float,
+    /// 64-bit floating point.
     Double,
+    /// Signed 8-bit integer.
     Int8,
+    /// Signed 16-bit integer.
     Int16,
+    /// Signed 32-bit integer.
     Int32,
+    /// Signed 64-bit integer.
     Int64,
+    /// Unsigned 8-bit integer.
     Uint8,
+    /// Boolean.
     Bool,
+    /// IEEE 16-bit floating point.
     Float16,
+    /// Brain floating point, 16-bit.
     BFloat16,
 }
 

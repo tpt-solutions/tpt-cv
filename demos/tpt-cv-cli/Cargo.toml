@@ -1,0 +1,23 @@
+[package]
+name = "tpt-cv-cli"
+description = "Command-line front-end for the tpt-cv computer-vision library"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+publish = false
+
+[[bin]]
+name = "tpt-cv-cli"
+path = "src/main.rs"
+
+[dependencies]
+tpt-cv-core = { workspace = true }
+tpt-cv-filter = { workspace = true }
+tpt-cv-feature = { workspace = true }
+tpt-cv-geo = { workspace = true }
+tpt-cv-dnn = { workspace = true }
+image = "0.25"

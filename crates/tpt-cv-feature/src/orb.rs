@@ -15,10 +15,14 @@ use super::Point;
 /// An ORB keypoint with position, orientation, and descriptor.
 #[derive(Clone, Debug)]
 pub struct KeyPoint {
+    /// Keypoint location.
     pub pt: Point,
-    pub angle: f32,           // Orientation in radians [0, 2π)
-    pub response: i32,        // FAST corner score
-    pub descriptor: [u64; 4], // 256-bit BRIEF descriptor (4 × u64)
+    /// Orientation in radians, in the range [0, 2π).
+    pub angle: f32,
+    /// FAST corner response score.
+    pub response: i32,
+    /// 256-bit BRIEF descriptor packed into four `u64` words.
+    pub descriptor: [u64; 4],
 }
 
 /// Compute intensity centroid orientation for a keypoint.
@@ -221,7 +225,7 @@ mod tests {
         // Draw a white square with a 1-pixel border
         for y in 10..30 {
             for x in 10..30 {
-                if (x == 10 || x == 29 || y == 10 || y == 29) {
+                if x == 10 || x == 29 || y == 10 || y == 29 {
                     src.as_image_mut().set_pixel(x, y, Pixel::new([255]));
                 } else {
                     src.as_image_mut().set_pixel(x, y, Pixel::new([128]));
@@ -248,7 +252,7 @@ mod tests {
         // Draw a white square with a 1-pixel border
         for y in 10..30 {
             for x in 10..30 {
-                if (x == 10 || x == 29 || y == 10 || y == 29) {
+                if x == 10 || x == 29 || y == 10 || y == 29 {
                     src.as_image_mut().set_pixel(x, y, Pixel::new([255]));
                 } else {
                     src.as_image_mut().set_pixel(x, y, Pixel::new([128]));

@@ -2,9 +2,9 @@
 
 A pure-Rust, modular, zero-copy computer vision framework.
 
-`tpt-cv` is a ground-up rewrite of core computer vision paradigms. It is a modular,
-dependency-light alternative to OpenCV that runs on desktop, embedded/no_std targets,
-WebAssembly, and GPUs (via `wgpu`).
+`tpt-cv` is a ground-up, clean-room rewrite of core computer vision paradigms. It is a
+modular, dependency-light alternative to OpenCV that runs on desktop, embedded/no_std
+targets, WebAssembly, and GPUs (via `wgpu`).
 
 ## Why
 
@@ -15,31 +15,35 @@ devices. `tpt-cv` is memory-safe, permissively licensed, and universally deploya
 ## Core design principles
 
 - **100% pure Rust & no_std capable** — zero C/C++ FFI. Core math runs on bare-metal
-  microcontrollers and in WebAssembly.
+  microcontrollers (verified on `thumbv7em-none-eabihf`) and in WebAssembly.
 - **Zero-copy & data-oriented** — images are contiguous, cache-friendly slices of
   memory; operations run in-place or via streaming iterators.
 - **Modular over monolithic** — compile only what you need. Edge detection doesn't
   require the 3D or DNN modules.
-- **SIMD & GPU accelerated** — `portable-simd` on CPU with a `wgpu` GPU compute path.
+- **SIMD & GPU accelerated** — `portable-simd` on CPU with a `wgpu` GPU compute path
+  (verified on Intel UHD Graphics 770 at ~2.1× over SIMD on a 224² conv).
 - **Strict MIT/Apache-2.0** — clean-room implementations of standard algorithms;
-  zero GPL/LGPL/AGPL code or dependencies.
+  zero GPL/LGPL/AGPL code or dependencies. Enforced by `cargo-deny` in CI.
 
 ## Crates
 
 | Crate | Description |
 |-------|-------------|
-| [`tpt-cv-core`](crates/tpt-cv-core) | Zero-copy image buffers, color spaces, pixel math (`no_std`) |
-| [`tpt-cv-filter`](crates/tpt-cv-filter) | Convolutions, blurs, edge detection, morphological ops |
-| [`tpt-cv-feature`](crates/tpt-cv-feature) | Keypoint detection (FAST, ORB), descriptors, matching |
-| [`tpt-cv-geo`](crates/tpt-cv-geo) | Camera calibration, homography, epipolar geometry |
-| [`tpt-cv-dnn`](crates/tpt-cv-dnn) | Clean-room ONNX inference runtime, CPU SIMD + `wgpu` GPU |
+| [`tpt-cv-core`](crates/tpt-cv-core) | Zero-copy image buffers, color spaces, pixel math (`no_std`, ARM/embedded verified) |
+| [`tpt-cv-filter`](crates/tpt-cv-filter) | Separable convolutions, blurs, Sobel/Scharr, Canny, morphological ops (`no_std`, SIMD) |
+| [`tpt-cv-feature`](crates/tpt-cv-feature) | FAST corner detector, ORB descriptors, brute-force + LSH matching |
+| [`tpt-cv-geo`](crates/tpt-cv-geo) | Homography/perspective warp, pinhole camera model, lens distortion, epipolar geometry |
+| [`tpt-cv-dnn`](crates/tpt-cv-dnn) | Clean-room ONNX inference runtime, CPU SIMD + `wgpu` GPU, numeric parity vs. reference |
 
 ## Demos
 
 - [`document-scanner-wasm`](demos/document-scanner-wasm) — web-native real-time
-  document & barcode scanner (WASM).
+  document & barcode scanner (WASM). The full pipeline (grayscale → Gaussian blur →
+  Canny → largest-quadrilateral → perspective warp) is verified by an offline
+  synthetic-image test; the live-browser run is the remaining manual milestone.
 - [`defect-inspector`](demos/defect-inspector) — high-throughput edge defect
-  inspector over a simulated industrial image stream.
+  inspector over a simulated industrial image stream, with structured CSV/JSON
+  logging and a sustained-throughput benchmark.
 
 ## Quick start
 
@@ -56,9 +60,57 @@ cd demos/document-scanner-wasm
 trunk serve
 ```
 
-## Roadmap / status
+### Using a crate
 
-See [`todo.md`](todo.md) and [`CHANGELOG.md`](CHANGELOG.md).
+```toml
+[dependencies]
+tpt-cv-filter = "0.1"
+tpt-cv-core = { version = "0.1", default-features = false }  # for no_std
+```
+
+```rust
+use tpt_cv_core::Image;
+use tpt_cv_filter::canny;
+
+// ...see the per-crate docs for full APIs.
+```
+
+## Cross-compilation & compliance checks
+
+These are wired into CI and run from a clean checkout:
+
+```sh
+cargo build --target wasm32-unknown-unknown --workspace
+cargo build -p tpt-cv-core --no-default-features --target thumbv7em-none-eabihf
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo deny check
+```
+
+## Status
+
+All five core crates and both demos are implemented and pass `cargo test` /
+`cargo clippy` / `cargo doc` on the workspace. Highlights:
+
+- **`tpt-cv-dnn`** loads real exported ONNX models (opset 13) and matches an
+  independent `onnxruntime` reference to <1e-3; the `wgpu` GPU path matches the CPU
+  path to ~1e-6. See [`docs/onnx-opset-gaps.md`](docs/onnx-opset-gaps.md) for the
+  supported operator subset and known gaps.
+- **`no_std`** is verified on an ARM Cortex-M target for `tpt-cv-core` and
+  `tpt-cv-filter`.
+- **Fuzzing** covers the ONNX parser (`fuzz/`) so malformed models never panic or UB.
+
+Remaining work is external/publishing: crates.io release, `v1.0.0` tag, and Pages
+deploys for the demos. See [`todo.md`](todo.md) and [`CHANGELOG.md`](CHANGELOG.md).
+
+## Documentation & migration
+
+- [`ARCHITECTURE.md`](ARCHITECTURE.md) — internal design and DNN pipeline.
+- [`docs/migrating-from-opencv.md`](docs/migrating-from-opencv.md) — `cv::` → `tpt-cv`
+  function mappings.
+- [`docs/adr/0001-spec-clarifications.md`](docs/adr/0001-spec-clarifications.md) — the
+  four `spec.txt` clarifications (no `spark`, clean-room ONNX, peripheral deps in demos
+  only, simulated camera feed for MVP2).
 
 ## License
 

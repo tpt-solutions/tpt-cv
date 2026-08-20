@@ -138,3 +138,43 @@ A Pure Rust, Modular, Zero-Copy Computer Vision Framework. TPT Solutions. Dual-l
 - [ ] Tag `v1.0.0` — *BLOCKED (external):* requires the v1.0 API sign-off + publish above.
 - [ ] Publish MVP1 (WASM document/barcode scanner) to GitHub Pages — *BLOCKED (external):* depends on the live-browser milestone (manual) + a Pages deploy workflow.
 - [ ] Publish MVP2 (defect inspector) demo binary/source alongside release notes — *BLOCKED (external):* depends on the v1.0 tag/publish above.
+
+## Phase 5 — Adoption, Tooling & Security Backlog (2026-08 review)
+
+A full project review (stubs/todo audit, security audit, adoption/tooling audit) found
+the codebase unusually clean — no `todo!()`/`unimplemented!()`/`TODO`/`FIXME` anywhere,
+and no `[x]` item above found to be misrepresenting stubbed code. This phase tracks the
+concrete follow-ups from that review.
+
+### Stub fix
+- [x] `tpt-cv-geo::warp::warp_perspective_roi` now implements real ROI-restricted
+  sampling (clamp neighbor lookups to the ROI, zero-fill points that map outside it).
+  `bilinear_sample_roi` added and `warp_perspective_roi_restricts_sampling` asserts
+  the restriction is real (full warp reads outside-ROI pixels; ROI warp zero-fills).
+
+### Security
+- [ ] Write `docs/security-audit-2026-08.md`: unsafe-block review (`tpt-cv-core::image`
+  pointer casts, `wgpu_real.rs` undocumented casts), ONNX operator/shape-inference
+  panic-on-malformed-input gaps (`ops.rs` `Conv`/`Pool`, `graph.rs::node_shapes`
+  unchecked indexing, div-by-zero, `usize` underflow/overflow in shape products vs.
+  disabled `overflow-checks`), the wasm32 `width*height*4` unchecked-multiplication size
+  check in the document-scanner demo, and wgpu buffer allocation inheriting unvalidated
+  shapes. *Report only this pass* — fixing `tpt-cv-dnn`/`tpt-cv-core` internals and
+  extending the `onnx_session` fuzz target to call `Session::run` are tracked as
+  follow-up recommendations in that doc, not done here.
+
+### Adoption / tooling
+- [ ] Add runnable `examples/` to all 5 published crates (`tpt-cv-core`, `-filter`,
+  `-feature`, `-geo`, `-dnn`) — none exist today.
+- [ ] Enforce `#![deny(missing_docs)]` across all 5 published crates.
+- [ ] New CLI tool `demos/tpt-cv-cli` — `blur`/`edges`/`morph`/`features`/`warp`/`infer`
+  subcommands over PNG/JPEG files, so the library is usable without writing Rust.
+- [ ] `rust-toolchain.toml` (pin the verified stable toolchain) + `rust-version` MSRV
+  field on `[workspace.package]`.
+- [ ] `publish = false` on all demo crates (`document-scanner-wasm`, `defect-inspector`,
+  the new `tpt-cv-cli`).
+- [ ] `CONTRIBUTING.md` + root `.editorconfig`.
+- [ ] CI `fuzz-smoke` job: bounded-time run of the existing `onnx_parser`/`onnx_session`
+  fuzz targets as a continuous no-panic regression gate.
+- [ ] Bring `CHANGELOG.md`'s `[Unreleased]` section up to date with the actual Phases
+  0-4 work completed (it currently only lists "initial repository scaffolding").

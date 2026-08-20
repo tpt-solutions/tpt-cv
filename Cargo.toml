@@ -8,11 +8,13 @@ members = [
     "crates/tpt-cv-dnn",
     "demos/document-scanner-wasm",
     "demos/defect-inspector",
+    "demos/tpt-cv-cli",
 ]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
+rust-version = "1.85.0"
 license = "MIT OR Apache-2.0"
 authors = ["TPT Solutions"]
 repository = "https://github.com/tpt-solutions/tpt-cv"

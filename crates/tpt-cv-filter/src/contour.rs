@@ -11,12 +11,15 @@ use tpt_cv_core::pixel::Sample;
 /// A 2D point with integer coordinates.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Point {
+    /// Horizontal coordinate.
     pub x: i32,
+    /// Vertical coordinate.
     pub y: i32,
 }
 
 impl Point {
     #[inline]
+    /// Create a new point from its coordinates.
     pub fn new(x: i32, y: i32) -> Self {
         Self { x, y }
     }
@@ -25,6 +28,7 @@ impl Point {
 /// A contour (polygon) represented as a sequence of points.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Contour {
+    /// Ordered vertices of the contour.
     pub points: alloc::vec::Vec<Point>,
 }
 

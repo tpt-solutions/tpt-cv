@@ -112,15 +112,114 @@ fn bilinear_sample<T: Sample, const C: usize>(src: &Image<'_, T, C>, x: f32, y: 
 /// This is useful when you only need to warp a sub-region (e.g., a detected document quad).
 /// The `dst` image should be the size of the output rectangle.
 /// The homography `h` maps from `dst` coordinates to `src` coordinates.
+///
+/// When `src_roi` is `Some((x, y, w, h))`, sampling is restricted to that source
+/// rectangle: bilinear neighbor lookups are clamped to the ROI's bounds (never
+/// touching source pixels outside it), and a mapped destination point that falls
+/// outside the ROI is treated the same as falling outside the source image — it
+/// is filled with zero rather than clamped to the ROI edge. When `src_roi` is
+/// `None`, this behaves exactly like [`warp_perspective`].
 pub fn warp_perspective_roi<T: Sample, const C: usize>(
     src: &Image<'_, T, C>,
     h: &[f32; 9],
     dst: &mut ImageMut<'_, T, C>,
-    _src_roi: Option<(usize, usize, usize, usize)>, // (x, y, w, h) in src
+    src_roi: Option<(usize, usize, usize, usize)>,
 ) -> bool {
-    // For now, just delegate to the full warp
-    // The ROI optimization would require adjusting the homography
-    warp_perspective(src, h, dst)
+    let Some((rx, ry, rw, rh)) = src_roi else {
+        return warp_perspective(src, h, dst);
+    };
+
+    if src.width() == 0
+        || src.height() == 0
+        || dst.width() == 0
+        || dst.height() == 0
+        || rw == 0
+        || rh == 0
+        || rx + rw > src.width()
+        || ry + rh > src.height()
+    {
+        return false;
+    }
+
+    let dst_w = dst.width();
+    let dst_h = dst.height();
+
+    for y in 0..dst_h {
+        let dst_row = dst.row_mut(y);
+        let y_f = y as f32;
+
+        for x in 0..dst_w {
+            let x_f = x as f32;
+
+            let (sx, sy) = apply_homography(h, x_f, y_f);
+
+            let off = x * C;
+            let in_roi = !sx.is_infinite()
+                && !sy.is_infinite()
+                && sx >= rx as f32
+                && sx <= (rx + rw) as f32 - 1.0
+                && sy >= ry as f32
+                && sy <= (ry + rh) as f32 - 1.0;
+
+            if !in_roi {
+                for c in 0..C {
+                    dst_row[off + c] = T::ZERO;
+                }
+                continue;
+            }
+
+            let sample = bilinear_sample_roi(src, sx, sy, (rx, ry, rw, rh));
+            dst_row[off..off + C].copy_from_slice(&sample[..C]);
+        }
+    }
+
+    true
+}
+
+/// Bilinear sample from a source image at floating-point coordinates, with
+/// neighbor lookups clamped to a region of interest rather than the whole image.
+fn bilinear_sample_roi<T: Sample, const C: usize>(
+    src: &Image<'_, T, C>,
+    x: f32,
+    y: f32,
+    roi: (usize, usize, usize, usize),
+) -> [T; C] {
+    let (rx, ry, rw, rh) = roi;
+    let roi_x_max = (rx + rw) as f32 - 1.0;
+    let roi_y_max = (ry + rh) as f32 - 1.0;
+
+    let x_clamped = x.clamp(rx as f32, roi_x_max - 1e-6);
+    let y_clamped = y.clamp(ry as f32, roi_y_max - 1e-6);
+
+    let x0 = x_clamped.floor() as usize;
+    let y0 = y_clamped.floor() as usize;
+    let x1 = (x0 + 1).min(rx + rw - 1);
+    let y1 = (y0 + 1).min(ry + rh - 1);
+
+    let dx = x_clamped - x0 as f32;
+    let dy = y_clamped - y0 as f32;
+
+    let mut result = [T::ZERO; C];
+
+    let p00 = src.pixel(x0, y0);
+    let p10 = src.pixel(x1, y0);
+    let p01 = src.pixel(x0, y1);
+    let p11 = src.pixel(x1, y1);
+
+    let w00 = (1.0 - dx) * (1.0 - dy);
+    let w10 = dx * (1.0 - dy);
+    let w01 = (1.0 - dx) * dy;
+    let w11 = dx * dy;
+
+    for c in 0..C {
+        let v = p00.channels[c].as_f32() * w00
+            + p10.channels[c].as_f32() * w10
+            + p01.channels[c].as_f32() * w01
+            + p11.channels[c].as_f32() * w11;
+        result[c] = T::from_f32(v);
+    }
+
+    result
 }
 
 /// Compute the homography that maps a quadrilateral to an axis-aligned rectangle.
@@ -282,6 +381,61 @@ mod tests {
         let p = apply_homography(&h, 10.0, 10.0);
         assert!((p.0 - 15.0).abs() < 1e-3);
         assert!((p.1 - 13.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn warp_perspective_roi_restricts_sampling() {
+        // 10x10 source: a distinct value inside the ROI and another outside it.
+        let mut src = ImageBuf::<u8, 1>::new(10, 10);
+        src.as_image_mut().set_pixel(2, 2, Pixel::new([50])); // inside ROI (0,0,5,5)
+        src.as_image_mut().set_pixel(8, 8, Pixel::new([200])); // outside ROI
+
+        let identity = [1.0f32, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
+
+        let mut dst_full = ImageBuf::<u8, 1>::new(10, 10);
+        assert!(warp_perspective(
+            &src.as_image(),
+            &identity,
+            &mut dst_full.as_image_mut()
+        ));
+
+        let mut dst_roi = ImageBuf::<u8, 1>::new(10, 10);
+        assert!(warp_perspective_roi(
+            &src.as_image(),
+            &identity,
+            &mut dst_roi.as_image_mut(),
+            Some((0, 0, 5, 5)),
+        ));
+
+        // Inside the ROI, both warps agree.
+        assert_eq!(dst_roi.as_image().pixel(2, 2).scalar(), 50);
+        assert_eq!(
+            dst_roi.as_image().pixel(2, 2).scalar(),
+            dst_full.as_image().pixel(2, 2).scalar()
+        );
+
+        // Outside the ROI, the full warp sees the real pixel but the ROI warp
+        // zero-fills instead of reading outside its bound — proving this is a
+        // real restriction, not a pass-through to the full-image warp.
+        assert_eq!(dst_full.as_image().pixel(8, 8).scalar(), 200);
+        assert_eq!(dst_roi.as_image().pixel(8, 8).scalar(), 0);
+
+        // `None` behaves exactly like the full-image warp.
+        let mut dst_none = ImageBuf::<u8, 1>::new(10, 10);
+        assert!(warp_perspective_roi(
+            &src.as_image(),
+            &identity,
+            &mut dst_none.as_image_mut(),
+            None,
+        ));
+        for y in 0..10 {
+            for x in 0..10 {
+                assert_eq!(
+                    dst_none.as_image().pixel(x, y).scalar(),
+                    dst_full.as_image().pixel(x, y).scalar()
+                );
+            }
+        }
     }
 
     #[test]

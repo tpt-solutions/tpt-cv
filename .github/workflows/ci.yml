@@ -54,3 +54,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: EmbarkStudios/cargo-deny-action@v2
+
+  fuzz-smoke:
+    name: fuzz smoke (onnx_parser / onnx_session)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install nightly toolchain + cargo-fuzz
+        uses: dtolnay/rust-toolchain@nightly
+      - name: Install cargo-fuzz
+        run: cargo install cargo-fuzz --locked
+      - name: Fuzz onnx_parser (no-panic gate, 60s)
+        run: cargo fuzz run onnx_parser -- -max_total_time=60 -timeout=20
+      - name: Fuzz onnx_session (no-panic gate, 60s)
+        run: cargo fuzz run onnx_session -- -max_total_time=60 -timeout=20

@@ -16,12 +16,21 @@ Guidance for AI coding agents and humans working in this repository.
 ## Conventions
 
 - Edition 2021. Format with `cargo fmt`. Lint with `cargo clippy --all-targets`.
+- `cargo doc --no-deps --workspace` must be warning-free. Document every public item;
+  keep intra-doc links valid.
 - Every source file starts with an SPDX header:
   `// SPDX-License-Identifier: MIT OR Apache-2.0`
-- Feature-gate `std`/`alloc` in `tpt-cv-core` and `tpt-cv-filter`; `no_std` must build.
+- Feature-gate `std`/`alloc` in `tpt-cv-core` and `tpt-cv-filter`; `no_std` must build
+  on `thumbv7em-none-eabihf`.
 - The nightly-only `portable-simd` feature must always have a scalar fallback.
+- `tpt-cv-dnn` GPU path is gated behind the `real-gpu` feature (links `wgpu` +
+  `pollster`); do not make GPU the default path. CPU/SIMD is the default; the scalar
+  fallback is always compiled.
 - Do not add dependencies to the published crates unless required; peripheral
-  dependencies (codecs, barcode libs) belong to `demos/` only.
+  dependencies (codecs, barcode libs) belong to `demos/` only. The `wgpu`/`pollster`
+  GPU backend is an exception scoped to `tpt-cv-dnn` behind `real-gpu`.
+- Keep the ONNX parser panic-free on malformed input; changes must pass the
+  `fuzz/` targets (`cargo +nightly fuzz run onnx_parser`).
 
 ## Commands
 
@@ -30,10 +39,20 @@ cargo build --workspace
 cargo test --workspace
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
+cargo doc --no-deps --workspace
 cargo build --target wasm32-unknown-unknown --workspace
 cargo build -p tpt-cv-core --no-default-features --target thumbv7em-none-eabihf
 cargo deny check
+cargo +nightly fuzz run onnx_parser   # keep the ONNX parser panic-free
 ```
+
+## Status
+
+All five core crates and both demos are implemented and pass the checks above; only
+external/publishing tasks (crates.io release, `v1.0.0` tag, Pages deploys) remain.
+See `todo.md` and `README.md` for the current state. `tpt-cv-dnn` loads real ONNX
+models with numeric parity against an independent reference runtime, and its `wgpu`
+GPU path matches the CPU path.
 
 ## Scope decisions
 

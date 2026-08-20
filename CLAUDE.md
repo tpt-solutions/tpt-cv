@@ -20,7 +20,16 @@ spec.txt              # Original design document
 - `tpt-cv-dnn` talks directly to `wgpu`; there is no `spark` dependency.
 - MVP2 runs against simulated/recorded image streams, not real camera SDKs.
 
-## Commands
+## Progress tracking
+
+`tpt-cv` is feature-complete: all five core crates and both demos are implemented and
+pass `cargo test` / `cargo clippy` / `cargo doc`. Remaining work is external/publishing
+(crates.io release, `v1.0.0` tag, Pages deploys) — see `todo.md` Phase 4 blocked items.
+
+Update `todo.md` as items are completed (mark `[x]`). Keep the Changelog in sync with
+user-visible changes.
+
+## Building & verification
 
 See `AGENTS.md` for the full command list. The essentials:
 
@@ -29,12 +38,11 @@ cargo build --workspace
 cargo test --workspace
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
+cargo doc --no-deps --workspace
 ```
 
-## Progress tracking
-
-Update `todo.md` as items are completed (mark `[x]`). Keep the Changelog in sync with
-user-visible changes.
+`tpt-cv-dnn`'s ONNX parser must stay panic-free on malformed input; run
+`cargo +nightly fuzz run onnx_parser` after parser changes.
 
 ## Git
 

@@ -63,9 +63,6 @@ pub fn fast_corners<T: Sample>(
             let thresh_val = threshold;
 
             // Quick test: check 4 compass points first (1, 5, 9, 13)
-            let mut count = 0;
-            let mut is_corner = false;
-
             // Check if at least 3 of 4 compass points are brighter/darker
             let compass = [0, 4, 8, 12];
             let mut brighter = 0;
@@ -110,8 +107,6 @@ pub fn fast_corners<T: Sample>(
                 }
 
                 if brighter >= 12 || darker >= 12 {
-                    is_corner = true;
-
                     // Compute corner score (sum of absolute differences)
                     let mut score = 0;
                     for &(dx, dy) in &CIRCLE {
@@ -342,7 +337,7 @@ mod tests {
         for y in 10..30 {
             for x in 10..30 {
                 // Create a pattern that FAST can detect - solid white with black corners
-                if (x == 10 || x == 29 || y == 10 || y == 29) {
+                if x == 10 || x == 29 || y == 10 || y == 29 {
                     src.as_image_mut().set_pixel(x, y, Pixel::new([255]));
                 } else {
                     src.as_image_mut().set_pixel(x, y, Pixel::new([128]));
@@ -378,7 +373,7 @@ mod tests {
         // Draw a white square with a 1-pixel border
         for y in 10..30 {
             for x in 10..30 {
-                if (x == 10 || x == 29 || y == 10 || y == 29) {
+                if x == 10 || x == 29 || y == 10 || y == 29 {
                     src.as_image_mut().set_pixel(x, y, Pixel::new([255]));
                 } else {
                     src.as_image_mut().set_pixel(x, y, Pixel::new([128]));

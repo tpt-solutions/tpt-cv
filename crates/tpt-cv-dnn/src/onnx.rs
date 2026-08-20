@@ -124,19 +124,28 @@ fn utf8(bytes: &[u8]) -> Result<&str> {
 /// A tensor dimension: a concrete size or a symbolic (dynamic) parameter.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Dim {
+    /// A statically known size.
     Fixed(usize),
+    /// A symbolic/parameterized size (e.g. a batch dimension).
     Symbolic(String),
 }
 
 /// A parsed ONNX `AttributeProto`.
 #[derive(Debug, Clone)]
 pub struct Attribute {
+    /// Attribute name.
     pub name: String,
+    /// Integer value field.
     pub i: i64,
+    /// Float value field.
     pub f: f32,
+    /// String value field.
     pub s: String,
+    /// Repeated integer values.
     pub ints: Vec<i64>,
+    /// Repeated float values.
     pub floats: Vec<f32>,
+    /// Nested tensor value, if present.
     pub tensor: Option<TensorProto>,
 }
 
@@ -158,6 +167,7 @@ impl Attribute {
         self.ints.iter().map(|v| *v as usize).collect()
     }
 
+    /// Read attribute helper `floats` as an `f32` vec (for kernel params).
     pub fn floats_vec(&self) -> Vec<f32> {
         self.floats.clone()
     }
@@ -166,46 +176,67 @@ impl Attribute {
 /// A parsed ONNX `TensorProto` (initializer or constant).
 #[derive(Debug, Clone)]
 pub struct TensorProto {
+    /// Tensor name (value identifier).
     pub name: String,
+    /// Tensor shape dimensions.
     pub dims: Vec<usize>,
+    /// Element data type tag.
     pub data_type: DataType,
+    /// Materialized `f32` data (`raw_data`/float_data payload).
     pub raw: Vec<f32>,
 }
 
 /// A parsed ONNX `ValueInfoProto` (graph input/output declaration).
 #[derive(Debug, Clone)]
 pub struct ValueInfo {
+    /// Value identifier.
     pub name: String,
+    /// Declared dimensions (may be fixed or symbolic).
     pub dims: Vec<Dim>,
 }
 
 /// A parsed ONNX `NodeProto`.
 #[derive(Debug, Clone)]
 pub struct NodeProto {
+    /// Input value identifiers.
     pub input: Vec<String>,
+    /// Output value identifiers.
     pub output: Vec<String>,
+    /// Node name (often empty for exported graphs).
     pub name: String,
+    /// Operator type name (e.g. `"Conv"`).
     pub op_type: String,
+    /// Operator attributes.
     pub attribute: Vec<Attribute>,
+    /// Operator domain (empty for the default ONNX domain).
     pub domain: String,
 }
 
 /// A parsed ONNX `GraphProto`.
 #[derive(Debug, Clone)]
 pub struct GraphProto {
+    /// Graph name.
     pub name: String,
+    /// Compute nodes in graph declaration order.
     pub nodes: Vec<NodeProto>,
+    /// Graph input declarations.
     pub inputs: Vec<ValueInfo>,
+    /// Graph output declarations.
     pub outputs: Vec<ValueInfo>,
+    /// Constant initializers (weights/biases).
     pub initializers: Vec<TensorProto>,
 }
 
 /// A parsed ONNX `ModelProto`.
 #[derive(Debug, Clone)]
 pub struct ModelProto {
+    /// ONNX IR (specification) version.
     pub ir_version: i64,
+    /// Producer/tool name that exported the model.
     pub producer_name: String,
+    /// The model's graph.
     pub graph: GraphProto,
+    /// Imported opsets as `(domain, version)` pairs.
     pub opset_import: Vec<(String, i64)>,
 }
 

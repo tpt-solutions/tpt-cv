@@ -22,6 +22,7 @@ pub trait Backend: Send + Sync {
 pub struct CpuBackend;
 
 impl CpuBackend {
+    /// Create a new CPU backend.
     pub fn new() -> Self {
         CpuBackend
     }

@@ -23,10 +23,15 @@ use crate::linalg::{mat3_transpose, mat3_vec, Mat3, Vec3};
 /// where `(x, y)` are normalized (intrinsic-mapped but pre-distortion) coordinates.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Distortion {
+    /// First radial distortion coefficient.
     pub k1: f32,
+    /// Second radial distortion coefficient.
     pub k2: f32,
+    /// Third radial distortion coefficient.
     pub k3: f32,
+    /// First tangential distortion coefficient.
     pub p1: f32,
+    /// Second tangential distortion coefficient.
     pub p2: f32,
 }
 
@@ -80,11 +85,13 @@ impl Intrinsics {
 /// optional lens distortion.
 #[derive(Debug, Clone, Copy)]
 pub struct PinholeCamera {
+    /// Intrinsic camera parameters (focal length, principal point, skew).
     pub intrinsics: Intrinsics,
     /// Extrinsic rotation, world → camera (3×3 row-major).
     pub rotation: Mat3,
     /// Extrinsic translation, world → camera (3-vector).
     pub translation: Vec3,
+    /// Lens distortion coefficients (radial + tangential).
     pub distortion: Distortion,
 }
 
