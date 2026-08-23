@@ -88,18 +88,6 @@
             font-size: 0.85rem;
             min-height: 40px;
         }
-        .barcode-result {
-            margin-top: 12px;
-            padding: 12px;
-            background: #0f3460;
-            border-radius: 6px;
-            font-family: monospace;
-            font-size: 0.85rem;
-            word-break: break-all;
-        }
-        .barcode-result.empty {
-            color: #666;
-        }
         .warped-container {
             margin-top: 16px;
         }
@@ -137,7 +125,6 @@
             <div class="controls">
                 <button id="startBtn">Start Camera</button>
                 <button id="captureBtn" class="hidden">Capture & Flatten</button>
-                <button id="decodeBtn" class="hidden">Decode Barcodes</button>
             </div>
             <div class="status" id="status">Click "Start Camera" to begin</div>
         </div>
@@ -148,12 +135,11 @@
                 <canvas id="warpedCanvas" class="hidden"></canvas>
                 <p id="warpedPlaceholder" style="color: #666; text-align: center; padding: 40px;">Captured document will appear here</p>
             </div>
-            <div class="barcode-result empty" id="barcodeResult">No barcodes detected</div>
         </div>
     </div>
 
     <script type="module">
-        import init, { process_frame, decode_barcodes } from './pkg/document_scanner_wasm.js';
+        import init, { process_frame } from './pkg/document_scanner_wasm.js';
         
         const video = document.getElementById('video');
         const overlay = document.getElementById('overlay');
@@ -162,9 +148,7 @@
         const warpedCtx = warpedCanvas.getContext('2d');
         const startBtn = document.getElementById('startBtn');
         const captureBtn = document.getElementById('captureBtn');
-        const decodeBtn = document.getElementById('decodeBtn');
         const status = document.getElementById('status');
-        const barcodeResult = document.getElementById('barcodeResult');
         const warpedPlaceholder = document.getElementById('warpedPlaceholder');
         const fpsEl = document.getElementById('fps');
         
@@ -202,7 +186,6 @@
                 
                 startBtn.classList.add('hidden');
                 captureBtn.classList.remove('hidden');
-                decodeBtn.classList.remove('hidden');
                 status.textContent = 'Camera running. Point at a document.';
                 
                 processLoop();
@@ -326,60 +309,8 @@
             captureBtn.disabled = false;
         }
         
-        async function decodeBarcodes() {
-            if (!lastProcessedFrame) return;
-            
-            status.textContent = 'Decoding barcodes...';
-            decodeBtn.disabled = true;
-            barcodeResult.textContent = 'Scanning...';
-            barcodeResult.classList.remove('empty');
-            
-            try {
-                // Convert to grayscale for barcode decoding
-                const tempCanvas = document.createElement('canvas');
-                tempCanvas.width = video.videoWidth;
-                tempCanvas.height = video.videoHeight;
-                const tempCtx = tempCanvas.getContext('2d');
-                tempCtx.putImageData(new ImageData(new Uint8ClampedArray(lastProcessedFrame), video.videoWidth, video.videoHeight), 0, 0);
-                
-                const grayCanvas = document.createElement('canvas');
-                grayCanvas.width = video.videoWidth;
-                grayCanvas.height = video.videoHeight;
-                const grayCtx = grayCanvas.getContext('2d');
-                grayCtx.drawImage(tempCanvas, 0, 0);
-                const grayData = grayCtx.getImageData(0, 0, grayCanvas.width, grayCanvas.height);
-                
-                // Convert to grayscale
-                const grayOnly = new Uint8Array(grayCanvas.width * grayCanvas.height);
-                for (let i = 0, j = 0; i < grayData.data.length; i += 4, j++) {
-                    const r = grayData.data[i];
-                    const g = grayData.data[i + 1];
-                    const b = grayData.data[i + 2];
-                    grayOnly[j] = Math.round(0.299 * r + 0.587 * g + 0.114 * b);
-                }
-                
-                const result = await decode_barcodes(grayOnly, grayCanvas.width, grayCanvas.height);
-                const data = JSON.parse(result);
-                
-                if (data.barcodes && data.barcodes.length > 0) {
-                    barcodeResult.textContent = data.barcodes.map(b => b.text || b.format + ': ' + b.raw).join('\n\n');
-                } else {
-                    barcodeResult.textContent = 'No barcodes detected';
-                    barcodeResult.classList.add('empty');
-                }
-            } catch (e) {
-                console.error('Barcode decode error:', e);
-                barcodeResult.textContent = 'Decode error: ' + e.message;
-                barcodeResult.classList.remove('empty');
-            }
-            
-            decodeBtn.disabled = false;
-            status.textContent = 'Ready';
-        }
-        
         startBtn.addEventListener('click', startCamera);
         captureBtn.addEventListener('click', captureAndFlatten);
-        decodeBtn.addEventListener('click', decodeBarcodes);
         
         initWasm();
     </script>

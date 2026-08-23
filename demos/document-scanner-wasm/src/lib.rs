@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! MVP1 — web-native real-time document & barcode scanner.
+//! MVP1 — web-native real-time document scanner.
 //!
 //! wasm-bindgen entry points. The JS side drives `getUserMedia` → canvas frame
 //! grab and passes a zero-copy view of WASM linear memory into the pipeline.
@@ -214,27 +214,6 @@ pub fn process_frame(rgba_data: &[u8], width: usize, height: usize) -> Result<St
     .to_string())
 }
 
-/// Decode barcodes from a grayscale image.
-#[wasm_bindgen]
-pub fn decode_barcodes(gray_data: &[u8], width: usize, height: usize) -> Result<String, JsValue> {
-    let needed = width
-        .checked_mul(height)
-        .ok_or_else(|| JsValue::from_str("frame size overflows usize"))?;
-    if gray_data.len() != needed {
-        return Err(JsValue::from_str("Invalid input data length"));
-    }
-
-    // Decode using rxing's luminance-based detector (auto-detects symbology).
-    let results =
-        rxing::helpers::detect_multiple_in_luma(gray_data.to_vec(), width as u32, height as u32)
-            .unwrap_or_default();
-    let barcodes: Vec<serde_json::Value> = results
-        .iter()
-        .map(|r| serde_json::json!({ "text": r.getText() }))
-        .collect();
-    Ok(serde_json::json!({ "barcodes": barcodes }).to_string())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -301,42 +280,6 @@ mod tests {
         // produced a roughly uniform bright rectangle (no camera needed).
         let mean = data.iter().map(|v| v.as_u64().unwrap()).sum::<u64>() as f32 / data.len() as f32;
         assert!(mean > 200.0, "warped page not bright (mean={})", mean);
-    }
-
-    #[test]
-    fn test_decode_qr() {
-        // Encode a QR with rxing, rasterize to grayscale, then decode it —
-        // exercises the full barcode path without a camera.
-        use rxing::{BarcodeFormat, MultiFormatWriter, Writer};
-        let matrix = MultiFormatWriter
-            .encode("HELLO WORLD", &BarcodeFormat::QR_CODE, 200, 200)
-            .unwrap();
-        let w = matrix.getWidth() as usize;
-        let h = matrix.getHeight() as usize;
-        let mut gray = vec![0u8; w * h];
-        for y in 0..h {
-            for x in 0..w {
-                gray[y * w + x] = if matrix.get(x as u32, y as u32) {
-                    0
-                } else {
-                    255
-                };
-            }
-        }
-
-        let result = decode_barcodes(&gray, w, h).unwrap();
-        let json: serde_json::Value = serde_json::from_str(&result).unwrap();
-        let texts: Vec<String> = json["barcodes"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|b| b["text"].as_str().unwrap().to_string())
-            .collect();
-        assert!(
-            texts.iter().any(|t| t.contains("HELLO WORLD")),
-            "decoded texts: {:?}",
-            texts
-        );
     }
 
     #[test]

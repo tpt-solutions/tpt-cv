@@ -39,9 +39,10 @@ detection/segmentation model parity, not the full ONNX opset.
 
 The clean-room, zero-GPL rule targets core CV algorithms (filters, features,
 geometry, DNN math). Demo apps may depend on vetted pure-Rust MIT/Apache crates for
-peripheral concerns: `image` (PNG/JPEG codec for fixtures/demo I/O), `rxing`/`rqrr`
-(barcode symbology decode for MVP1). These stay demo-only dependencies and are never
-added to `tpt-cv-core`/`-filter`/`-feature`/`-geo`/`-dnn`.
+peripheral concerns: `image` (PNG/JPEG codec for fixtures/demo I/O). These stay
+demo-only dependencies and are never added to `tpt-cv-core`/`-filter`/`-feature`/`-geo`/`-dnn`.
+(MVP1's barcode decode was removed — `rxing` is Apache-2.0 ONLY and broke the pure-MIT
+chain; it would only return behind a clean-room internal `tpt-cv-barcode` crate.)
 
 ## Decision 4: MVP2 uses a simulated camera feed
 

@@ -218,6 +218,12 @@ impl Tensor {
         &mut self.data
     }
 
+    /// Retag the element type (used by `Cast`; storage stays `f32`).
+    #[inline]
+    pub fn set_dtype(&mut self, dtype: DataType) {
+        self.dtype = dtype;
+    }
+
     /// Total number of bytes in the backing buffer.
     #[inline]
     pub fn nbytes(&self) -> usize {

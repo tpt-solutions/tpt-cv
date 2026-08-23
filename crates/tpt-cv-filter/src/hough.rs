@@ -7,6 +7,7 @@
 //! [`crate::contour`] and [`crate::edge`].
 
 use alloc::vec::Vec;
+use core::cmp::Reverse;
 use tpt_cv_core::image::Image;
 
 /// A line detected by [`hough_lines`] in normal (rho/theta) form:
@@ -118,7 +119,7 @@ pub fn hough_lines(src: &Image<'_, u8, 1>, theta_res_deg: f32, min_votes: u32) -
             }
         }
     }
-    out.sort_by(|a, b| b.votes.cmp(&a.votes));
+    out.sort_by_key(|l| Reverse(l.votes));
     out
 }
 
@@ -206,14 +207,14 @@ pub fn hough_circles(
             });
         }
     }
-    out.sort_by(|a, b| b.votes.cmp(&a.votes));
+    out.sort_by_key(|l| Reverse(l.votes));
     out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tpt_cv_core::image::{ImageBuf, ImageMut};
+    use tpt_cv_core::image::ImageBuf;
     use tpt_cv_core::pixel::Pixel;
 
     fn set(img: &mut ImageBuf<u8, 1>, x: usize, y: usize) {

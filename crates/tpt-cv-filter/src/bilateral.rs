@@ -47,8 +47,8 @@ pub fn bilateral_filter<T: Sample>(
         || src.height() != dst.height()
         || radius == 0
         || radius > MAX_RADIUS
-        || !(spatial_sigma > 0.0)
-        || !(range_sigma > 0.0)
+        || spatial_sigma.partial_cmp(&0.0) != Some(core::cmp::Ordering::Greater)
+        || range_sigma.partial_cmp(&0.0) != Some(core::cmp::Ordering::Greater)
     {
         return false;
     }
@@ -94,6 +94,10 @@ pub fn bilateral_filter<T: Sample>(
         }
     }
     true
+}
+
+fn side(radius: usize) -> isize {
+    2 * radius as isize + 1
 }
 
 #[cfg(test)]
@@ -190,8 +194,4 @@ mod tests {
             &mut other.as_image_mut()
         ));
     }
-}
-
-fn side(radius: usize) -> isize {
-    2 * radius as isize + 1
 }

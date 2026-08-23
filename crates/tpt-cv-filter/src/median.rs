@@ -60,7 +60,7 @@ pub fn median_filter<T: Sample>(
 fn insertion_sort<T: PartialOrd>(v: &mut [T]) {
     for i in 1..v.len() {
         let mut j = i;
-        while j > 0 && v[j - 1] > v[j] {
+        while j > 0 && v[j - 1].partial_cmp(&v[j]) == Some(core::cmp::Ordering::Greater) {
             v.swap(j - 1, j);
             j -= 1;
         }

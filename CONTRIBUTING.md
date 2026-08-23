@@ -25,8 +25,10 @@ useful context when triaging issues:
 - **100% pure Rust, zero FFI.** No C/C++ bindings, no linking external native
   libraries. Algorithms are implemented clean-room.
 - **Zero GPL/LGPL/AGPL.** Core CV deps are MIT/Apache-2.0 (BSD/Zlib family
-  acceptable). Peripheral deps (`image`, `rxing`, …) are demo-only and must
-  stay out of the five published crates.
+  acceptable). Peripheral deps (`image`, …) are demo-only and must
+  stay out of the five published crates. (Barcode decode was dropped from MVP1
+  because `rxing` is Apache-2.0 ONLY; it may return only behind a clean-room
+  internal `tpt-cv-barcode` crate.)
 - **Zero-copy by default.** In-place ops, streaming iterators, and
   caller-provided destination buffers over allocation-heavy APIs.
 

@@ -35,7 +35,9 @@
 
 extern crate alloc;
 
+#[cfg(feature = "std")]
 pub mod adaptive;
+#[cfg(feature = "std")]
 pub mod bilateral;
 #[cfg(feature = "alloc")]
 pub mod contour;

@@ -8,7 +8,7 @@ A Pure Rust, Modular, Zero-Copy Computer Vision Framework. TPT Solutions. Dual-l
 
 - **No `spark` dependency.** Spec says `tpt-cv-dnn` routes batch inference to a "spark/GPU engine." No `spark`/`tpt-spark` repo exists anywhere in the `tpt-*` ecosystem yet. `tpt-cv-dnn` talks directly to `wgpu` for GPU compute, with a `portable-simd` CPU fallback. Revisit only if/when a real `tpt-spark` repo exists.
 - **ONNX runtime is clean-room, not a wrapper.** Despite spec's "wrapper" wording, `tpt-cv-dnn` implements its own ONNX graph parser and operator kernels from scratch, per the project's own no-FFI/rewrite philosophy. Scoped to a pragmatic operator subset (enough for common detection/segmentation model parity), not the full ONNX opset.
-- **Peripheral dependencies are allowed outside the 5 published crates.** The "clean-room, zero-GPL" rule targets core CV algorithms (filters, features, geometry, DNN math). Demo apps may depend on vetted pure-Rust MIT/Apache crates for peripheral concerns: `image` (PNG/JPEG codec for test fixtures/demo I/O), `rxing`/`rqrr` (barcode symbology decode for MVP1). These stay demo-only dependencies, never added to `tpt-cv-core`/`-filter`/`-feature`/`-geo`/`-dnn`.
+- **Peripheral dependencies are allowed outside the 5 published crates.** The "clean-room, zero-GPL" rule targets core CV algorithms (filters, features, geometry, DNN math). Demo apps may depend on vetted pure-Rust MIT/Apache crates for peripheral concerns: `image` (PNG/JPEG codec for test fixtures/demo I/O). These stay demo-only dependencies, never added to `tpt-cv-core`/`-filter`/`-feature`/`-geo`/`-dnn`. (MVP1's barcode decode was removed — `rxing` is Apache-2.0 ONLY and broke the pure-MIT chain; it would only return behind a clean-room internal `tpt-cv-barcode` crate.)
 - **MVP2 uses a simulated camera feed.** Real industrial camera interfaces (GenICam/GigE Vision) are proprietary C SDKs, which conflicts with the zero-FFI principle. The MVP2 milestone runs against recorded high-res image sequences fed at target FPS. Real vendor/hardware SDK integration is out of scope for now.
 
 ---
@@ -57,9 +57,9 @@ A Pure Rust, Modular, Zero-Copy Computer Vision Framework. TPT Solutions. Dual-l
 - [x] `wasm-bindgen` bindings exposing `Image<T>` buffers and the filter/geo pipeline to JS with zero-copy memory (shared `ArrayBuffer`/`Uint8ClampedArray` views into wasm linear memory)
 - [x] Thin HTML/Canvas/JS capture harness: `getUserMedia` → `<video>` → `<canvas>` frame grab → wasm memory (no framework required)
 - [x] Real-time document pipeline: grayscale → Gaussian blur → Canny → largest-quadrilateral contour approximation → perspective warp
-- [x] Barcode decode integration: `rxing` (1D symbologies + QR fallback) and/or `rqrr` (QR-focused), wired as a demo-only dependency, not in `tpt-cv-core`/`-filter`/`-geo`
-- [x] Live overlay: draw detected document edges and decoded barcode payload over the video feed
-- [ ] **Milestone:** MVP1 runs live in a real browser (Chrome/Firefox) against an actual camera — detects and highlights document edges in real time, flattens on tap, decodes a printed barcode, with no dropped frames / no GC-pause stutter at target resolution
+- [ ] Barcode decode: removed from MVP1. `rxing` was Apache-2.0 ONLY (broke the pure-MIT chain); revisit only behind a clean-room internal `tpt-cv-barcode` crate.
+- [x] Live overlay: draw detected document edges over the video feed
+- [ ] **Milestone:** MVP1 runs live in a real browser (Chrome/Firefox) against an actual camera — detects and highlights document edges in real time, flattens on tap, with no dropped frames / no GC-pause stutter at target resolution
   - *BLOCKED (manual/human):* requires a real camera and a human operator. The artifact builds (`cargo build --target wasm32-unknown-unknown`) and ships `index.html` + a README run/verify checklist (`demos/document-scanner-wasm/README.md`); the in-browser run is verified manually, not in CI.
   - [x] *DOABLE (offline):* add a no-camera unit test that runs the document-scanner pipeline (grayscale → Gaussian blur → Canny → largest-quadrilateral → perspective warp) on a synthetic document image and asserts the warp flattens it. **Done:** `test_process_frame_detects_document` in `demos/document-scanner-wasm/src/lib.rs` passes; this surfaced and fixed a real bug in `tpt-cv-filter`'s contour tracer (Moore-Neighbor spiraling on thick/annular Canny edges) and a closed-contour RDP correctness issue, so document detection now works algorithmically. Only the live-frames + barcode-overlay run stays manual.
 
@@ -192,25 +192,35 @@ and adoption/DX work beyond what Phase 5 covered. Stray `history/*.md` backup fi
 intentional local backups — leave them alone, not a hygiene item.
 
 ### Hygiene
-- [ ] `defects.csv`/`defects.json` (leftover `demos/defect-inspector` output run from the
+- [x] `defects.csv`/`defects.json` (leftover `demos/defect-inspector` output run from the
   repo root) are committed to git — `git rm` them and add `/defects.csv`, `/defects.json`
   to `.gitignore`.
-- [ ] Independently re-verify the Phase 5 security hardening (it was authored and verified
+- [x] Independently re-verify the Phase 5 security hardening (it was authored and verified
   by the same review pass that found the issues): confirm `ByteRepr` in
   `crates/tpt-cv-core/src/image.rs` actually restricts `as_bytes` to `u8` only, and confirm
   `validate_shape`/`MAX_TENSOR_*` caps are invoked at every allocation site in
   `crates/tpt-cv-dnn/src/{graph,ops,tensor}.rs` (initializers, `node_shapes`, each
-  operator's `infer`), not just some.
+  operator's `infer`), not just some. *Verified: `ByteRepr` has exactly one impl (`u8`) at
+  `pixel.rs:360-362` and is the sole bound on `as_bytes`; `validate_shape` is called on all
+  initializers (`graph.rs:51`), every `node_shapes` output branch (`graph.rs:156/197/209/223`)
+  and each operator `infer` result plus `Resize` size inputs (`ops.rs:337/525/1134/1206/1216`).*
 
 ### `tpt-cv-dnn` — ONNX operator coverage (highest-value gap; blocks most real exported models)
-- [ ] Standalone elementwise ops: `Add`/`Sub`/`Mul`/`Div`/`Clip`/`Min`/`Max` (currently only
-  fused internally).
+- [x] Standalone elementwise ops: `Add`/`Sub`/`Mul`/`Div`/`Clip`/`Min`/`Max`
+  (currently only fused internally). *Done: `BinaryElementwise` with
+  multidirectional broadcasting + standalone `Clip` with runtime bounds or
+  attributes; unit-tested in `ops.rs`.*
 - [ ] `ConvTranspose` (segmentation/decoder upsampling).
-- [ ] Reduction ops as standalone nodes: `ReduceMean`/`ReduceSum`/`GlobalAveragePool`.
-- [ ] Shape/tensor-manipulation ops: `Gather`, `Squeeze`/`Unsqueeze`, `Flatten`, `Split`,
-  `Cast`, `Shape`.
+- [x] Reduction ops as standalone nodes: `ReduceMean`/`ReduceSum`/`GlobalAveragePool`.
+  *Done: shared `Reduce` kernel (axes input/attr, `keepdims`,
+  `noop_with_empty_axes`) plus a dedicated NCHW `GlobalAveragePool`.*
+- [x] Shape/tensor-manipulation ops: `Gather`, `Squeeze`/`Unsqueeze`, `Flatten`, `Split`,
+  `Cast`, `Shape`. *Done: all implemented with static shape inference where the
+  axes/sizes are attributes, run-time resolution otherwise; dynamic-axes shape
+  inference returns `Err` rather than guessing.*
 - [ ] Quantization: `QLinearConv`, `DequantizeLinear`/`QuantizeLinear` (INT8 model support).
-- [ ] Update `docs/onnx-opset-gaps.md` as each lands; once elementwise + `ConvTranspose` are
+- [ ] Update `docs/onnx-opset-gaps.md` as each lands. *Done for this batch — see the
+  updated "Supported operators" table.* Once elementwise + `ConvTranspose` are
   in, attempt a first real parity run against a YOLO-tiny/MobileNet-SSD-class model.
 
 ### `tpt-cv-geo`
@@ -218,10 +228,10 @@ intentional local backups — leave them alone, not a hygiene item.
   pinhole camera model + homography/epipolar machinery.
 
 ### `tpt-cv-filter`
-- [ ] Bilateral filter.
-- [ ] Median filter.
-- [ ] Hough transform (line + circle detection).
-- [ ] Adaptive thresholding as a public op.
+- [x] Bilateral filter.
+- [x] Median filter.
+- [x] Hough transform (line + circle detection).
+- [x] Adaptive thresholding as a public op.
 
 ### `tpt-cv-feature`
 - [ ] (Stretch) Optical flow (Lucas-Kanade).
@@ -238,24 +248,26 @@ intentional local backups — leave them alone, not a hygiene item.
   `tests/models/tiny_cnn.onnx`) so adopters can self-serve compatibility checks.
 
 ### CI / tooling
-- [ ] Add a `cargo doc --no-deps --workspace` CI job (warning-free docs is mandated by
+- [x] Add a `cargo doc --no-deps --workspace` CI job (warning-free docs is mandated by
   `AGENTS.md` but currently unenforced by automation).
-- [ ] Pin CI to the MSRV (`rust-version = "1.85.0"`) in addition to `stable`, so an MSRV
+- [x] Pin CI to the MSRV (`rust-version = "1.85.0"`) in addition to `stable`, so an MSRV
   regression is caught.
 - [ ] Add an actual WASM demo build (`trunk build` for `document-scanner-wasm`), not just
   `cargo build --target wasm32-unknown-unknown --workspace`.
 - [ ] Track benchmarks in CI (migrate hand-rolled `Instant`-based `benches/` to Criterion +
   a regression-tracking action), or explicitly decide this is out of scope.
-- [ ] Add a manual-dispatch `cargo publish --dry-run` workflow so crates.io metadata is
-  validated ahead of the actual (externally blocked) publish day.
+- [x] Add a manual-dispatch `cargo publish --dry-run` workflow so crates.io metadata is
+  validated ahead of the actual (externally blocked) publish day. *Done as a CI job
+  (`publish-dry-run`) over the five published crates; demo crates are `publish = false`
+  and skipped.*
 
 ### Community / discoverability
-- [ ] Add `CODE_OF_CONDUCT.md` and `.github/ISSUE_TEMPLATE/` (structured templates to match
+- [x] Add `CODE_OF_CONDUCT.md` and `.github/ISSUE_TEMPLATE/` (structured templates to match
   `CONTRIBUTING.md`'s issues-only prose expectations).
-- [ ] Add a `README.md` to `demos/defect-inspector` (currently has none).
-- [ ] Add `demos/tpt-cv-cli` to the top-level README's "Demos" section (currently
+- [x] Add a `README.md` to `demos/defect-inspector` (currently has none).
+- [x] Add `demos/tpt-cv-cli` to the top-level README's "Demos" section (currently
   undiscoverable there despite being a real, useful workspace member).
-- [ ] Add CI/license/docs.rs badges to the top-level README.
+- [x] Add CI/license/docs.rs badges to the top-level README.
 
 ### Adoption
 - [ ] Add a README comparison table vs. `image`/`imageproc` (the actual pure-Rust

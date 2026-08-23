@@ -30,6 +30,17 @@ and end-to-end constructed graphs (`crates/tpt-cv-dnn/tests/end_to_end.rs`).
 | `Softmax` | Axis softmax. |
 | `Resize` | Nearest / linear up/down sampling. |
 | `NonMaxSuppression` | Post-processing for detection heads. |
+| `Add` / `Sub` / `Mul` / `Div` | Standalone broadcasted elementwise ops. |
+| `Min` / `Max` | Standalone broadcasted elementwise ops. |
+| `Clip` | Runtime min/max inputs (opset 11+) or attributes (older opsets). |
+| `ReduceSum` / `ReduceMean` | Axes input (opset 13) or attribute; `keepdims`, `noop_with_empty_axes`. |
+| `GlobalAveragePool` | NCHW spatial mean. |
+| `Shape` | Dims as a 1-D tensor. |
+| `Gather` | 1-D index tensors, negative indices, any axis. |
+| `Squeeze` / `Unsqueeze` | Axes input (opset 13) or attribute; negative axes. |
+| `Flatten` | Axis-based 2-D reshape. |
+| `Split` | Equal parts via `num_outputs`, or explicit sizes (`split` input/attr). |
+| `Cast` | Dtype retag; truncation for integer targets. |
 
 All of the above have CPU/SIMD kernels; a subset
 (`Conv`, `MatMul`/`Gemm`, `Relu`/`LeakyRelu`/`Sigmoid`, `MaxPool`/`AveragePool`,
@@ -47,17 +58,17 @@ These are common in modern detection/segmentation/classification backbones and
 are the most likely to block a real exported model:
 
 **Element-wise / arithmetic**
-- `Add`, `Sub`, `Mul`, `Div`, `Pow`, `Neg`, `Abs`, `Clip`, `Min`, `Max`
-  (only as fused ops inside other kernels today; no standalone elementwise
-  nodes yet).
+- `Pow`, `Neg`, `Abs` (`Add`, `Sub`, `Mul`, `Div`, `Clip`, `Min`, `Max` are now
+  implemented as standalone broadcasted nodes).
 
 **Reductions**
-- `ReduceMean`, `ReduceSum`, `ReduceMax`, `GlobalAveragePool` (as a dedicated
-  op; achievable today only by configuring `AveragePool` with the full kernel).
+- `ReduceMax`, `ReduceMin`, `ReduceProd` (`ReduceMean`, `ReduceSum`,
+  `GlobalAveragePool` are now implemented).
 
 **Shape / tensor manipulation**
-- `Gather`, `Scatter`/`ScatterElements`, `Unsqueeze`, `Squeeze`, `Flatten`,
-- `Split`, `Tile`, `Expand`, `Cast`, `Shape`, `ConstantOfShape`, `Range`.
+- `Scatter`/`ScatterElements`, `Tile`, `Expand`, `ConstantOfShape`, `Range`
+  (`Gather`, `Unsqueeze`, `Squeeze`, `Flatten`, `Split`, `Cast`, `Shape` are
+  now implemented).
 
 **Normalization**
 - `InstanceNormalization`, `LayerNormalization`, `GroupNormalization`,

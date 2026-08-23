@@ -1,6 +1,6 @@
 [package]
 name = "document-scanner-wasm"
-description = "MVP1: web-native real-time document & barcode scanner (WASM)"
+description = "MVP1: web-native real-time document scanner (WASM)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -18,7 +18,6 @@ tpt-cv-core = { workspace = true }
 tpt-cv-filter = { workspace = true }
 tpt-cv-geo = { workspace = true }
 wasm-bindgen = "0.2"
-rxing = { version = "0.2", features = ["image"] }
 serde_json = "1.0"
 console_error_panic_hook = { version = "0.1", optional = true }
 

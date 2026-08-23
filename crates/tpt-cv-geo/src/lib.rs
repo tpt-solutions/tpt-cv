@@ -29,6 +29,7 @@ pub mod camera;
 pub mod epipolar;
 pub mod homography;
 pub mod linalg;
+pub mod pnp;
 pub mod warp;
 
 #[cfg(test)]

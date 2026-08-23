@@ -415,8 +415,245 @@ impl Operator for Conv {
 }
 
 // ---------------------------------------------------------------------------
-// Pooling (Max/Average), 2D NCHW
+// Transposed convolution (ConvTranspose), 2D NCHW
 // ---------------------------------------------------------------------------
+
+/// 2-D transposed convolution (`ConvTranspose`) over NCHW tensors — the
+/// learnable upsampling used by segmentation/decoder heads. Implemented as
+/// scatter-accumulation: every input element distributes `x * W` over its
+/// receptive field in the output.
+///
+/// Weight layout is `[C_in, C_out / group, kH, kW]` (ONNX order); optional
+/// bias is `[C_out]`. `auto_pad` other than `NOTSET` is rejected.
+pub struct ConvTranspose {
+    kernel_shape: Vec<usize>,
+    strides: Vec<usize>,
+    dilations: Vec<usize>,
+    pads: Vec<usize>,
+    output_padding: Vec<usize>,
+    group: usize,
+}
+
+impl ConvTranspose {
+    /// Build a kernel from parsed ONNX attributes.
+    pub fn new(attrs: &[Attribute]) -> Result<Self> {
+        let kernel_shape = match attr(attrs, "kernel_shape") {
+            Some(a) => a.ints_usize(),
+            None => return Err(DnnError::Unsupported("ConvTranspose requires kernel_shape")),
+        };
+        let strides = match attr(attrs, "strides") {
+            Some(a) => a.ints_usize(),
+            None => vec![1, 1],
+        };
+        let dilations = match attr(attrs, "dilations") {
+            Some(a) => a.ints_usize(),
+            None => vec![1, 1],
+        };
+        let pads = match attr(attrs, "pads") {
+            Some(a) => a.ints_usize(),
+            None => vec![0, 0, 0, 0],
+        };
+        let output_padding = match attr(attrs, "output_padding") {
+            Some(a) => a.ints_usize(),
+            None => vec![0, 0],
+        };
+        let group = attr_int(attrs, "group", 1) as usize;
+        let auto_pad = attr_str(attrs, "auto_pad", "");
+        if kernel_shape.len() != 2 || strides.len() != 2 || dilations.len() != 2 {
+            return Err(DnnError::Unsupported(
+                "ConvTranspose requires 2-D kernel_shape/strides/dilations",
+            ));
+        }
+        if kernel_shape.contains(&0) || strides.contains(&0) || dilations.contains(&0) {
+            return Err(DnnError::ValueError(
+                "ConvTranspose kernel/stride/dilation must be > 0",
+            ));
+        }
+        if group == 0 {
+            return Err(DnnError::ValueError("ConvTranspose group must be > 0"));
+        }
+        if !auto_pad.is_empty() && auto_pad != "NOTSET" {
+            return Err(DnnError::Unsupported(
+                "ConvTranspose auto_pad modes are not supported",
+            ));
+        }
+        // ONNX pads order: [h_begin, w_begin, h_end, w_end].
+        let pads = if pads.len() == 4 {
+            pads
+        } else if pads.len() == 2 {
+            vec![pads[0], pads[1], pads[0], pads[1]]
+        } else {
+            vec![0, 0, 0, 0]
+        };
+        let output_padding = if output_padding.len() == 2 {
+            output_padding
+        } else {
+            vec![0, 0]
+        };
+        Ok(Self {
+            kernel_shape,
+            strides,
+            dilations,
+            pads,
+            output_padding,
+            group,
+        })
+    }
+}
+
+impl Operator for ConvTranspose {
+    fn op_type(&self) -> &'static str {
+        "ConvTranspose"
+    }
+    fn op_kernel_shape(&self) -> Option<(usize, usize)> {
+        Some((self.kernel_shape[0], self.kernel_shape[1]))
+    }
+    fn op_strides(&self) -> Option<(usize, usize)> {
+        Some((self.strides[0], self.strides[1]))
+    }
+    fn op_pads(&self) -> Option<usize> {
+        Some(self.pads.first().copied().unwrap_or(0))
+    }
+    fn op_group(&self) -> Option<usize> {
+        Some(self.group)
+    }
+
+    fn infer(&self, inputs: &[Option<Vec<usize>>]) -> Result<Vec<Vec<usize>>> {
+        let x = inputs[0].clone().ok_or(DnnError::Infer("ConvTranspose X"))?;
+        let w = inputs[1].clone().ok_or(DnnError::Infer("ConvTranspose W"))?;
+        if x.len() != 4 || w.len() != 4 {
+            return Err(DnnError::ShapeMismatch(
+                "ConvTranspose expects NCHW input and 4-D weight",
+            ));
+        }
+        let (n, c_in, h, win) = (x[0], x[1], x[2], x[3]);
+        let c_out = w[1] * self.group;
+        let (k_h, k_w) = (self.kernel_shape[0], self.kernel_shape[1]);
+        let (sh, sw) = (self.strides[0], self.strides[1]);
+        let (dh, dw) = (self.dilations[0], self.dilations[1]);
+        let (op_h, op_w) = (self.output_padding[0], self.output_padding[1]);
+        // out = (in - 1) * stride - 2 * pad + dilation * (kernel - 1) +
+        //       output_padding + 1
+        let out_dim = |size: usize,
+                       stride: usize,
+                       pad_total: usize,
+                       dil: usize,
+                       k: usize,
+                       op: usize|
+         -> Result<usize> {
+            let base = size
+                .checked_sub(1)
+                .and_then(|v| v.checked_mul(stride))
+                .ok_or(DnnError::ShapeMismatch("ConvTranspose output overflow"))?;
+            if pad_total > base {
+                return Err(DnnError::ShapeMismatch(
+                    "ConvTranspose padding exceeds input extent",
+                ));
+            }
+            let kern = dil
+                .checked_mul(k)
+                .and_then(|v| v.checked_sub(dil))
+                .ok_or(DnnError::ShapeMismatch("ConvTranspose dilation overflow"))?;
+            base.checked_sub(pad_total)
+                .and_then(|v| v.checked_add(kern))
+                .and_then(|v| v.checked_add(op))
+                .and_then(|v| v.checked_add(1))
+                .ok_or(DnnError::ShapeMismatch("ConvTranspose output overflow"))
+        };
+        let out_h = out_dim(h, sh, self.pads[0] + self.pads[2], dh, k_h, op_h)?;
+        let out_w = out_dim(win, sw, self.pads[1] + self.pads[3], dw, k_w, op_w)?;
+        if out_h == 0 || out_w == 0 {
+            return Err(DnnError::ShapeMismatch(
+                "ConvTranspose non-positive output size",
+            ));
+        }
+        let shape = vec![n, c_out, out_h, out_w];
+        validate_shape(&shape)?;
+        Ok(vec![shape])
+    }
+
+    fn run(&self, inputs: &[&Tensor], outputs: &mut [Tensor]) -> Result<()> {
+        let x = inputs[0];
+        let w = inputs[1];
+        let bias = inputs.get(2).map(|t| t.data());
+        let (n, c_in, h, win) = (x.shape()[0], x.shape()[1], x.shape()[2], x.shape()[3]);
+        let c_out_g = w.shape()[1];
+        let c_out = c_out_g * self.group;
+        let (k_h, k_w) = (self.kernel_shape[0], self.kernel_shape[1]);
+        let expected_w = c_in * c_out_g * k_h * k_w;
+        if w.numel() != expected_w {
+            return Err(DnnError::ShapeMismatch(
+                "ConvTranspose weight shape mismatch",
+            ));
+        }
+        if let Some(b) = bias {
+            if b.len() != c_out {
+                return Err(DnnError::ShapeMismatch(
+                    "ConvTranspose bias length mismatch",
+                ));
+            }
+        }
+        let (p_hb, p_wb) = (self.pads[0], self.pads[1]);
+        let (sh, sw) = (self.strides[0], self.strides[1]);
+        let (dh, dw) = (self.dilations[0], self.dilations[1]);
+        let out_h = outputs[0].shape()[2];
+        let out_w = outputs[0].shape()[3];
+        let od = outputs[0].data_mut();
+        let xd = x.data();
+        let wd = w.data();
+        let c_in_g = c_in / self.group;
+
+        for bn in 0..n {
+            for g in 0..self.group {
+                for ic_g in 0..c_in_g {
+                    let ic = g * c_in_g + ic_g;
+                    let w_base = (ic * c_out_g) * k_h * k_w;
+                    for iy in 0..h {
+                        for ix in 0..win {
+                            let xv = xd[((bn * c_in + ic) * h + iy) * win + ix];
+                            for oc_g in 0..c_out_g {
+                                let oc = g * c_out_g + oc_g;
+                                for ky in 0..k_h {
+                                    let oy = iy as isize * sh as isize - p_hb as isize
+                                        + (ky * dh) as isize;
+                                    if oy < 0 || oy >= out_h as isize {
+                                        continue;
+                                    }
+                                    for kx in 0..k_w {
+                                        let ox = ix as isize * sw as isize - p_wb as isize
+                                            + (kx * dw) as isize;
+                                        if ox < 0 || ox >= out_w as isize {
+                                            continue;
+                                        }
+                                        let wv = wd[w_base + (oc_g * k_h + ky) * k_w + kx];
+                                        let idx = ((bn * c_out + oc) * out_h + oy as usize)
+                                            * out_w
+                                            + ox as usize;
+                                        od[idx] += xv * wv;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(b) = bias {
+            let plane = out_h * out_w;
+            for bn in 0..n {
+                for oc in 0..c_out {
+                    let bv = b[oc];
+                    let base = (bn * c_out + oc) * plane;
+                    for o in od[base..base + plane].iter_mut() {
+                        *o += bv;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 
 /// 2D pooling (max or average) kernel over NCHW tensors.
 pub struct Pool {
@@ -1429,6 +1666,512 @@ fn iou(boxes: &Tensor, b: usize, i: usize, j: usize) -> f32 {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Standalone elementwise binary ops (with NumPy-style broadcasting)
+// ---------------------------------------------------------------------------
+
+/// Broadcast two shapes following ONNX multidirectional broadcasting rules.
+fn broadcast_shapes(a: &[usize], b: &[usize]) -> Result<Vec<usize>> {
+    let rank = a.len().max(b.len());
+    let mut out = alloc::vec![0usize; rank];
+    for (i, slot) in out.iter_mut().enumerate() {
+        // Right-align both shapes against the output rank.
+        let ai = i as isize - (rank - a.len()) as isize;
+        let bi = i as isize - (rank - b.len()) as isize;
+        let da = (ai >= 0)
+            .then(|| a.get(ai as usize).copied())
+            .flatten()
+            .unwrap_or(1);
+        let db = (bi >= 0)
+            .then(|| b.get(bi as usize).copied())
+            .flatten()
+            .unwrap_or(1);
+        if da != db && da != 1 && db != 1 {
+            return Err(DnnError::ShapeMismatch(
+                "broadcast: incompatible dimensions",
+            ));
+        }
+        *slot = da.max(db);
+    }
+    validate_shape(&out)?;
+    Ok(out)
+}
+
+/// Strides for walking `shape` as if laid out inside `out_shape` (right
+/// aligned); broadcast (size-1 vs >1) dimensions get stride 0.
+fn broadcast_strides(shape: &[usize], out_shape: &[usize]) -> Vec<usize> {
+    let mut s = alloc::vec![0usize; out_shape.len()];
+    let off = out_shape.len() - shape.len();
+    let mut own = alloc::vec![0usize; shape.len()];
+    let mut acc = 1usize;
+    for i in (0..shape.len()).rev() {
+        own[i] = acc;
+        acc = acc.saturating_mul(shape[i]);
+    }
+    for i in 0..shape.len() {
+        s[off + i] = if shape[i] == 1 && out_shape[off + i] != 1 {
+            0
+        } else {
+            own[i]
+        };
+    }
+    s
+}
+
+/// The supported standalone binary elementwise kernels.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum BinaryKind {
+    /// Elementwise addition.
+    Add,
+    /// Elementwise subtraction.
+    Sub,
+    /// Elementwise multiplication.
+    Mul,
+    /// Elementwise division.
+    Div,
+    /// Elementwise minimum.
+    Min,
+    /// Elementwise maximum.
+    Max,
+}
+
+impl BinaryKind {
+    fn op_type_name(self) -> &'static str {
+        match self {
+            BinaryKind::Add => "Add",
+            BinaryKind::Sub => "Sub",
+            BinaryKind::Mul => "Mul",
+            BinaryKind::Div => "Div",
+            BinaryKind::Min => "Min",
+            BinaryKind::Max => "Max",
+        }
+    }
+
+    fn eval(self, a: f32, b: f32) -> f32 {
+        match self {
+            BinaryKind::Add => a + b,
+            BinaryKind::Sub => a - b,
+            BinaryKind::Mul => a * b,
+            BinaryKind::Div => a / b,
+            BinaryKind::Min => a.min(b),
+            BinaryKind::Max => a.max(b),
+        }
+    }
+}
+
+/// A standalone broadcasted binary elementwise operator (`Add`/`Sub`/`Mul`/
+/// `Div`/`Min`/`Max` as explicit graph nodes rather than fused kernels).
+pub struct BinaryElementwise {
+    kind: BinaryKind,
+}
+
+impl BinaryElementwise {
+    /// Build a kernel for `kind`.
+    pub const fn new(kind: BinaryKind) -> Self {
+        Self { kind }
+    }
+}
+
+impl Operator for BinaryElementwise {
+    fn op_type(&self) -> &'static str {
+        self.kind.op_type_name()
+    }
+
+    fn infer(&self, inputs: &[Option<Vec<usize>>]) -> Result<Vec<Vec<usize>>> {
+        let a = inputs
+            .first()
+            .cloned()
+            .flatten()
+            .ok_or(DnnError::Infer("elementwise lhs"))?;
+        let b = inputs
+            .get(1)
+            .cloned()
+            .flatten()
+            .ok_or(DnnError::Infer("elementwise rhs"))?;
+        Ok(vec![broadcast_shapes(&a, &b)?])
+    }
+
+    fn run(&self, inputs: &[&Tensor], outputs: &mut [Tensor]) -> Result<()> {
+        let a = inputs.first().ok_or(DnnError::Graph("missing lhs"))?;
+        let b = inputs.get(1).ok_or(DnnError::Graph("missing rhs"))?;
+        let out_shape = outputs[0].shape().to_vec();
+        let rank = out_shape.len();
+        let sa = broadcast_strides(a.shape(), &out_shape);
+        let sb = broadcast_strides(b.shape(), &out_shape);
+        let (adata, bdata, odata) = (a.data(), b.data(), outputs[0].data_mut());
+        for (flat, o) in odata.iter_mut().enumerate() {
+            let mut rem = flat;
+            let mut oa = 0usize;
+            let mut ob = 0usize;
+            for i in (0..rank).rev() {
+                let d = rem % out_shape[i];
+                rem /= out_shape[i];
+                oa += d * sa[i];
+                ob += d * sb[i];
+            }
+            *o = self.kind.eval(adata[oa], bdata[ob]);
+        }
+        Ok(())
+    }
+}
+
+/// Elementwise clip: `min(max(x, min), max)` with optional lower/upper bounds
+/// taken from runtime inputs 1/2 (opset >= 11) or the `min`/`max` attributes
+/// (older opsets).
+pub struct Clip {
+    min_attr: Option<f32>,
+    max_attr: Option<f32>,
+}
+
+impl Clip {
+    /// Build a kernel from parsed attributes.
+    pub fn new(attrs: &[Attribute]) -> Self {
+        let min_attr = attr(attrs, "min").map(|a| a.f);
+        let max_attr = attr(attrs, "max").map(|a| a.f);
+        Self { min_attr, max_attr }
+    }
+}
+
+impl Operator for Clip {
+    fn op_type(&self) -> &'static str {
+        "Clip"
+    }
+    fn infer(&self, inputs: &[Option<Vec<usize>>]) -> Result<Vec<Vec<usize>>> {
+        Ok(vec![inputs[0]
+            .clone()
+            .ok_or(DnnError::Infer("Clip input"))?])
+    }
+    fn run(&self, inputs: &[&Tensor], outputs: &mut [Tensor]) -> Result<()> {
+        let lo = inputs
+            .get(1)
+            .filter(|t| t.numel() > 0)
+            .map(|t| t.data()[0])
+            .or(self.min_attr);
+        let hi = inputs
+            .get(2)
+            .filter(|t| t.numel() > 0)
+            .map(|t| t.data()[0])
+            .or(self.max_attr);
+        for (o, &v) in outputs[0]
+            .data_mut()
+            .iter_mut()
+            .zip(inputs[0].data().iter())
+        {
+            let mut x = v;
+            if let Some(lo) = lo {
+                x = x.max(lo);
+            }
+            if let Some(hi) = hi {
+                x = x.min(hi);
+            }
+            *o = x;
+        }
+        Ok(())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Reductions
+// ---------------------------------------------------------------------------
+
+/// Which statistic a [`Reduce`] kernel computes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ReduceKind {
+    /// Sum over the reduced axes.
+    Sum,
+    /// Arithmetic mean over the reduced axes.
+    Mean,
+}
+
+impl ReduceKind {
+    fn finish(self, acc: f32, count: usize) -> f32 {
+        match self {
+            ReduceKind::Sum => acc,
+            ReduceKind::Mean => {
+                if count == 0 {
+                    0.0
+                } else {
+                    acc / count as f32
+                }
+            }
+        }
+    }
+    fn op_type_name(self) -> &'static str {
+        match self {
+            ReduceKind::Sum => "ReduceSum",
+            ReduceKind::Mean => "ReduceMean",
+        }
+    }
+}
+
+/// `ReduceSum` / `ReduceMean`: reduce over `axes` (runtime input 1 for opset
+/// 13 and later, else the `axes` attribute). An empty axes set reduces all
+/// dimensions unless `noop_with_empty_axes` is set. `keepdims` (default on)
+/// keeps reduced dimensions as size-1.
+pub struct Reduce {
+    kind: ReduceKind,
+    axes_attr: Vec<i64>,
+    keepdims: bool,
+    noop_with_empty_axes: bool,
+}
+
+impl Reduce {
+    /// Build a kernel from parsed attributes.
+    pub fn new(kind: ReduceKind, attrs: &[Attribute]) -> Self {
+        Self {
+            kind,
+            axes_attr: attr_ints(attrs, "axes"),
+            keepdims: attr_int(attrs, "keepdims", 1) != 0,
+            noop_with_empty_axes: attr_int(attrs, "noop_with_empty_axes", 0) != 0,
+        }
+    }
+
+    fn resolve_axes(&self, rank: usize, axes_input: Option<&[f32]>) -> Vec<usize> {
+        let raw: Vec<i64> = match axes_input {
+            Some(v) if !v.is_empty() => v.iter().map(|&a| a as i64).collect(),
+            _ => self.axes_attr.clone(),
+        };
+        if raw.is_empty() {
+            if self.noop_with_empty_axes {
+                return Vec::new();
+            }
+            return (0..rank).collect();
+        }
+        raw.iter()
+            .map(|&a| if a < 0 { a + rank as i64 } else { a })
+            .filter(|&a| a >= 0 && (a as usize) < rank)
+            .map(|a| a as usize)
+            .collect()
+    }
+}
+
+impl Operator for Reduce {
+    fn op_type(&self) -> &'static str {
+        self.kind.op_type_name()
+    }
+
+    fn infer(&self, inputs: &[Option<Vec<usize>>]) -> Result<Vec<Vec<usize>>> {
+        let x = inputs
+            .first()
+            .cloned()
+            .flatten()
+            .ok_or(DnnError::Infer("reduce input"))?;
+        let axes_input = inputs.get(1).cloned().flatten();
+        let axes = match &axes_input {
+            // Runtime axes values only exist at run time; static shape
+            // inference for dynamic-axes reductions is not supported.
+            Some(_) => return Err(DnnError::Infer("reduce axes resolved at run time")),
+            None => self.resolve_axes(x.len(), None),
+        };
+        let mut out = Vec::new();
+        for (i, &d) in x.iter().enumerate() {
+            if axes.contains(&i) {
+                if self.keepdims {
+                    out.push(1);
+                }
+            } else {
+                out.push(d);
+            }
+        }
+        validate_shape(&out)?;
+        Ok(vec![out])
+    }
+
+    fn run(&self, inputs: &[&Tensor], outputs: &mut [Tensor]) -> Result<()> {
+        let x = inputs[0];
+        let axes_vec = inputs
+            .get(1)
+            .filter(|t| t.numel() > 0)
+            .map(|t| t.data().to_vec());
+        let axes = self.resolve_axes(x.rank(), axes_vec.as_deref());
+        if axes.is_empty() && self.noop_with_empty_axes {
+            outputs[0].data_mut().copy_from_slice(x.data());
+            return Ok(());
+        }
+        let in_shape = x.shape().to_vec();
+        let out_numel = outputs[0].numel();
+        let per_cell = x.numel() / out_numel.max(1);
+        let out_strides = outputs[0].strides().to_vec();
+        let odata = outputs[0].data_mut();
+        for o in odata.iter_mut() {
+            *o = 0.0;
+        }
+        // Per-input-dim output stride: 0 for reduced dims, otherwise the
+        // stride of the corresponding *kept* output dimension (which differs
+        // from the input position when keepdims is false).
+        let mut dim_stride = alloc::vec![0usize; in_shape.len()];
+        let mut pos = 0usize;
+        for (i, stride) in dim_stride.iter_mut().enumerate() {
+            if !axes.contains(&i) {
+                *stride = out_strides.get(pos).copied().unwrap_or(0);
+                pos += 1;
+            }
+        }
+        for (flat, &v) in x.data().iter().enumerate() {
+            let mut rem = flat;
+            let mut off = 0usize;
+            for i in (0..in_shape.len()).rev() {
+                let d = rem % in_shape[i];
+                rem /= in_shape[i];
+                off += d * dim_stride[i];
+            }
+            odata[off] += v;
+        }
+        for o in odata.iter_mut() {
+            *o = self.kind.finish(*o, per_cell);
+        }
+        Ok(())
+    }
+}
+
+/// `GlobalAveragePool`: spatial (H,W) mean per NCHW sample/channel.
+/// Output shape is `[N, C, 1, 1]`.
+pub struct GlobalAveragePool;
+
+impl Operator for GlobalAveragePool {
+    fn op_type(&self) -> &'static str {
+        "GlobalAveragePool"
+    }
+    fn infer(&self, inputs: &[Option<Vec<usize>>]) -> Result<Vec<Vec<usize>>> {
+        let x = inputs
+            .first()
+            .cloned()
+            .flatten()
+            .ok_or(DnnError::Infer("GlobalAveragePool input"))?;
+        if x.len() != 4 {
+            return Err(DnnError::ShapeMismatch(
+                "GlobalAveragePool expects NCHW rank 4",
+            ));
+        }
+        Ok(vec![vec![x[0], x[1], 1, 1]])
+    }
+    fn run(&self, inputs: &[&Tensor], outputs: &mut [Tensor]) -> Result<()> {
+        let x = inputs[0];
+        if x.shape()[2] == 0 || x.shape()[3] == 0 {
+            return Ok(());
+        }
+        let (n, c) = (x.shape()[0], x.shape()[1]);
+        let hw = x.shape()[2] * x.shape()[3];
+        let od = outputs[0].data_mut();
+        for (nc, o) in od.iter_mut().enumerate().take(n * c) {
+            let base = nc * hw;
+            let sum: f32 = x.data()[base..base + hw].iter().sum();
+            *o = sum / hw as f32;
+        }
+        Ok(())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Shape / tensor-manipulation ops
+// ---------------------------------------------------------------------------
+
+/// `Shape`: produces the input's dimensions as a 1-D tensor.
+pub struct Shape;
+
+impl Operator for Shape {
+    fn op_type(&self) -> &'static str {
+        "Shape"
+    }
+    fn infer(&self, inputs: &[Option<Vec<usize>>]) -> Result<Vec<Vec<usize>>> {
+        let x = inputs
+            .first()
+            .cloned()
+            .flatten()
+            .ok_or(DnnError::Infer("Shape input"))?;
+        Ok(vec![vec![x.len()]])
+    }
+    fn run(&self, inputs: &[&Tensor], outputs: &mut [Tensor]) -> Result<()> {
+        for (o, &d) in outputs[0]
+            .data_mut()
+            .iter_mut()
+            .zip(inputs[0].shape().iter())
+        {
+            *o = d as f32;
+        }
+        Ok(())
+    }
+}
+
+/// `Gather`: slice out sub-tensors along `axis` using an index tensor.
+pub struct Gather {
+    axis: isize,
+}
+
+impl Gather {
+    /// Build a kernel from parsed attributes (`axis`, default 0).
+    pub fn new(attrs: &[Attribute]) -> Self {
+        Self {
+            axis: attr_int(attrs, "axis", 0) as isize,
+        }
+    }
+}
+
+impl Operator for Gather {
+    fn op_type(&self) -> &'static str {
+        "Gather"
+    }
+    fn infer(&self, inputs: &[Option<Vec<usize>>]) -> Result<Vec<Vec<usize>>> {
+        let data = inputs
+            .first()
+            .cloned()
+            .flatten()
+            .ok_or(DnnError::Infer("Gather data"))?;
+        let idx = inputs
+            .get(1)
+            .cloned()
+            .flatten()
+            .ok_or(DnnError::Infer("Gather indices"))?;
+        let rank = data.len();
+        let axis = if self.axis < 0 {
+            (self.axis + rank as isize) as usize
+        } else {
+            self.axis as usize
+        };
+        if axis >= rank {
+            return Err(DnnError::ShapeMismatch("Gather: axis out of range"));
+        }
+        let mut out = Vec::with_capacity(rank - 1 + idx.len());
+        out.extend_from_slice(&data[..axis]);
+        out.extend_from_slice(&idx);
+        out.extend_from_slice(&data[axis + 1..]);
+        validate_shape(&out)?;
+        Ok(vec![out])
+    }
+    fn run(&self, inputs: &[&Tensor], outputs: &mut [Tensor]) -> Result<()> {
+        let data = inputs[0];
+        let idx = inputs[1];
+        let rank = data.rank();
+        let axis = if self.axis < 0 {
+            (self.axis + rank as isize) as usize
+        } else {
+            self.axis as usize
+        };
+        if axis >= rank || idx.rank() != 1 {
+            return Err(DnnError::ShapeMismatch("Gather: bad axis or indices"));
+        }
+        let dim = data.shape()[axis];
+        let inner: usize = data.shape()[axis + 1..].iter().product();
+        let idx_numel = idx.numel();
+        let od = outputs[0].data_mut();
+        for (o, out) in od.iter_mut().enumerate() {
+            let pre = o / (idx_numel * inner);
+            let rest = o % (idx_numel * inner);
+            let ii = rest / inner;
+            let post = rest % inner;
+            let mut iv = idx.data()[ii] as i64;
+            if iv < 0 {
+                iv += dim as i64;
+            }
+            if iv < 0 || iv as usize >= dim {
+                return Err(DnnError::ShapeMismatch("Gather: index out of range"));
+            }
+            *out = data.data()[(pre * dim + iv as usize) * inner + post];
+        }
+        Ok(())
+    }
+}
+
 /// Build a kernel for `op_type` from parsed attributes.
 pub fn build(op_type: &str, attrs: &[Attribute]) -> Result<alloc::boxed::Box<dyn Operator>> {
     let boxed: alloc::boxed::Box<dyn Operator> = match op_type {
@@ -1436,8 +2179,10 @@ pub fn build(op_type: &str, attrs: &[Attribute]) -> Result<alloc::boxed::Box<dyn
         "LeakyRelu" => Box::new(LeakyRelu::new(attrs)),
         "Sigmoid" => Box::new(Sigmoid),
         "Conv" => Box::new(Conv::new(attrs)?),
+        "ConvTranspose" => Box::new(ConvTranspose::new(attrs)?),
         "MaxPool" => Box::new(Pool::new(PoolKind::Max, attrs)?),
         "AveragePool" => Box::new(Pool::new(PoolKind::Average, attrs)?),
+        "GlobalAveragePool" => Box::new(GlobalAveragePool),
         "BatchNormalization" => Box::new(BatchNorm::new(attrs)),
         "Gemm" => Box::new(Gemm::new(attrs)),
         "MatMul" => Box::new(MatMul),
@@ -1448,9 +2193,345 @@ pub fn build(op_type: &str, attrs: &[Attribute]) -> Result<alloc::boxed::Box<dyn
         "Slice" => Box::new(Slice),
         "Resize" => Box::new(Resize::new(attrs)),
         "NonMaxSuppression" => Box::new(NonMaxSuppression),
+        // Standalone elementwise ops.
+        "Add" => Box::new(BinaryElementwise::new(BinaryKind::Add)),
+        "Sub" => Box::new(BinaryElementwise::new(BinaryKind::Sub)),
+        "Mul" => Box::new(BinaryElementwise::new(BinaryKind::Mul)),
+        "Div" => Box::new(BinaryElementwise::new(BinaryKind::Div)),
+        "Min" => Box::new(BinaryElementwise::new(BinaryKind::Min)),
+        "Max" => Box::new(BinaryElementwise::new(BinaryKind::Max)),
+        "Clip" => Box::new(Clip::new(attrs)),
+        // Reductions.
+        "ReduceSum" => Box::new(Reduce::new(ReduceKind::Sum, attrs)),
+        "ReduceMean" => Box::new(Reduce::new(ReduceKind::Mean, attrs)),
+        // Shape / tensor-manipulation ops.
+        "Shape" => Box::new(Shape),
+        "Gather" => Box::new(Gather::new(attrs)),
+        "Squeeze" => Box::new(Squeeze::new(attrs)),
+        "Unsqueeze" => Box::new(Unsqueeze::new(attrs)),
+        "Flatten" => Box::new(Flatten::new(attrs)),
+        "Split" => Box::new(Split::new(attrs)),
+        "Cast" => Box::new(Cast::new(attrs)?),
         _other => return Err(DnnError::Unsupported("unknown operator type")),
     };
     Ok(boxed)
+}
+
+// ---------------------------------------------------------------------------
+// Squeeze / Unsqueeze / Flatten
+// ---------------------------------------------------------------------------
+
+/// `Squeeze`: remove size-1 dimensions listed by the axes input/attribute
+/// (all size-1 dims when no axes are given).
+pub struct Squeeze {
+    axes_attr: Vec<i64>,
+}
+
+impl Squeeze {
+    /// Build a kernel from parsed attributes.
+    pub fn new(attrs: &[Attribute]) -> Self {
+        Self {
+            axes_attr: attr_ints(attrs, "axes"),
+        }
+    }
+}
+
+impl Operator for Squeeze {
+    fn op_type(&self) -> &'static str {
+        "Squeeze"
+    }
+    fn infer(&self, inputs: &[Option<Vec<usize>>]) -> Result<Vec<Vec<usize>>> {
+        let x = inputs
+            .first()
+            .cloned()
+            .flatten()
+            .ok_or(DnnError::Infer("Squeeze input"))?;
+        let axes_input = inputs.get(1).cloned().flatten();
+        let axes: Vec<usize> = match &axes_input {
+            Some(a) if !a.is_empty() => a.to_vec(),
+            _ => self.axes_attr.iter().map(|&a| a as usize).collect(),
+        };
+        let out: Vec<usize> = x
+            .iter()
+            .enumerate()
+            .filter(|(i, &d)| d != 1 || !axes.contains(i))
+            .map(|(_, d)| *d)
+            .collect();
+        validate_shape(&out)?;
+        Ok(vec![out])
+    }
+    fn run(&self, inputs: &[&Tensor], outputs: &mut [Tensor]) -> Result<()> {
+        outputs[0].data_mut().copy_from_slice(inputs[0].data());
+        Ok(())
+    }
+}
+
+/// `Unsqueeze`: insert size-1 dimensions at the given positions.
+pub struct Unsqueeze {
+    axes_attr: Vec<i64>,
+}
+
+impl Unsqueeze {
+    /// Build a kernel from parsed attributes.
+    pub fn new(attrs: &[Attribute]) -> Self {
+        Self {
+            axes_attr: attr_ints(attrs, "axes"),
+        }
+    }
+
+    fn resolve_axes(&self, axes_input: Option<&[usize]>, out_rank: usize) -> Result<Vec<usize>> {
+        let raw: Vec<i64> = match axes_input {
+            Some(v) if !v.is_empty() => v.iter().map(|&a| a as i64).collect(),
+            _ => self.axes_attr.clone(),
+        };
+        let mut axes: Vec<usize> = raw
+            .into_iter()
+            .map(|a| if a < 0 { a + out_rank as i64 } else { a })
+            .map(|a| a as usize)
+            .collect();
+        axes.sort_unstable();
+        if axes.last().is_some_and(|&d| d >= out_rank) {
+            return Err(DnnError::ShapeMismatch("Unsqueeze: axis out of range"));
+        }
+        Ok(axes)
+    }
+}
+
+impl Operator for Unsqueeze {
+    fn op_type(&self) -> &'static str {
+        "Unsqueeze"
+    }
+    fn infer(&self, inputs: &[Option<Vec<usize>>]) -> Result<Vec<Vec<usize>>> {
+        let x = inputs
+            .first()
+            .cloned()
+            .flatten()
+            .ok_or(DnnError::Infer("Unsqueeze input"))?;
+        let axes_input = inputs.get(1).cloned().flatten();
+        let n_new = match &axes_input {
+            Some(a) => a.len(),
+            None => self.axes_attr.len(),
+        };
+        let out_rank = x.len() + n_new;
+        let axes = self.resolve_axes(axes_input.as_deref(), out_rank)?;
+        let mut out = Vec::with_capacity(out_rank);
+        let mut xi = 0usize;
+        for d in 0..out_rank {
+            if axes.contains(&d) {
+                out.push(1);
+            } else {
+                out.push(x[xi]);
+                xi += 1;
+            }
+        }
+        validate_shape(&out)?;
+        Ok(vec![out])
+    }
+    fn run(&self, inputs: &[&Tensor], outputs: &mut [Tensor]) -> Result<()> {
+        outputs[0].data_mut().copy_from_slice(inputs[0].data());
+        Ok(())
+    }
+}
+
+/// `Flatten`: reshape to 2-D `[prod(dims before axis), prod(dims from axis)]`.
+pub struct Flatten {
+    axis: isize,
+}
+
+impl Flatten {
+    /// Build a kernel from parsed attributes (`axis`, default 1).
+    pub fn new(attrs: &[Attribute]) -> Self {
+        Self {
+            axis: attr_int(attrs, "axis", 1) as isize,
+        }
+    }
+}
+
+impl Operator for Flatten {
+    fn op_type(&self) -> &'static str {
+        "Flatten"
+    }
+    fn infer(&self, inputs: &[Option<Vec<usize>>]) -> Result<Vec<Vec<usize>>> {
+        let x = inputs
+            .first()
+            .cloned()
+            .flatten()
+            .ok_or(DnnError::Infer("Flatten input"))?;
+        let rank = x.len();
+        let axis = if self.axis < 0 {
+            (self.axis + rank as isize) as usize
+        } else {
+            self.axis as usize
+        };
+        if axis > rank {
+            return Err(DnnError::ShapeMismatch("Flatten: axis out of range"));
+        }
+        let first: usize = x[..axis].iter().product();
+        let second: usize = x[axis..].iter().product();
+        Ok(vec![vec![first, second]])
+    }
+    fn run(&self, inputs: &[&Tensor], outputs: &mut [Tensor]) -> Result<()> {
+        outputs[0].data_mut().copy_from_slice(inputs[0].data());
+        Ok(())
+    }
+}
+
+/// `Split`: split a tensor into parts along `axis`. Part sizes come from the
+/// optional `split` runtime input/attribute; without them the axis dimension
+/// must divide evenly into `num_outputs` parts.
+pub struct Split {
+    axis: isize,
+    num_outputs: usize,
+    split_attr: Vec<i64>,
+}
+
+impl Split {
+    /// Build a kernel from parsed attributes.
+    pub fn new(attrs: &[Attribute]) -> Self {
+        Self {
+            axis: attr_int(attrs, "axis", 0) as isize,
+            num_outputs: attr_int(attrs, "num_outputs", 0) as usize,
+            split_attr: attr_ints(attrs, "split"),
+        }
+    }
+
+    fn resolve_sizes(&self, dim: usize, split_input: Option<&[f32]>) -> Result<Vec<usize>> {
+        let sizes: Vec<usize> = match split_input {
+            Some(v) if !v.is_empty() => v.iter().map(|&s| s as usize).collect(),
+            _ if !self.split_attr.is_empty() => {
+                self.split_attr.iter().map(|&s| s as usize).collect()
+            }
+            _ => {
+                let n = self.num_outputs;
+                #[allow(clippy::manual_is_multiple_of)] // is_multiple_of needs a newer MSRV
+                if n == 0 || dim % n != 0 {
+                    return Err(DnnError::ShapeMismatch("Split: uneven division"));
+                }
+                alloc::vec![dim / n; n]
+            }
+        };
+        if sizes.iter().sum::<usize>() != dim {
+            return Err(DnnError::ShapeMismatch("Split: sizes exceed dimension"));
+        }
+        Ok(sizes)
+    }
+}
+
+impl Operator for Split {
+    fn op_type(&self) -> &'static str {
+        "Split"
+    }
+
+    fn infer(&self, inputs: &[Option<Vec<usize>>]) -> Result<Vec<Vec<usize>>> {
+        let x = inputs
+            .first()
+            .cloned()
+            .flatten()
+            .ok_or(DnnError::Infer("Split input"))?;
+        let rank = x.len();
+        let axis = if self.axis < 0 {
+            (self.axis + rank as isize) as usize
+        } else {
+            self.axis as usize
+        };
+        if axis >= rank {
+            return Err(DnnError::ShapeMismatch("Split: axis out of range"));
+        }
+        let split_input = inputs.get(1).cloned().flatten();
+        let sizes = match &split_input {
+            Some(_) => return Err(DnnError::Infer("Split sizes resolved at run time")),
+            None => self.resolve_sizes(x[axis], None)?,
+        };
+        let mut outs = Vec::with_capacity(sizes.len());
+        for &sz in &sizes {
+            let mut shape = x.clone();
+            shape[axis] = sz;
+            validate_shape(&shape)?;
+            outs.push(shape);
+        }
+        Ok(outs)
+    }
+
+    fn run(&self, inputs: &[&Tensor], outputs: &mut [Tensor]) -> Result<()> {
+        let x = inputs[0];
+        let rank = x.rank();
+        let axis = if self.axis < 0 {
+            (self.axis + rank as isize) as usize
+        } else {
+            self.axis as usize
+        };
+        if axis >= rank {
+            return Err(DnnError::ShapeMismatch("Split: axis out of range"));
+        }
+        let dim = x.shape()[axis];
+        let split_input = inputs
+            .get(1)
+            .filter(|t| t.numel() > 0)
+            .map(|t| t.data().to_vec());
+        let sizes = self.resolve_sizes(dim, split_input.as_deref())?;
+        let outer: usize = x.shape()[..axis].iter().product();
+        let inner: usize = x.shape()[axis + 1..].iter().product();
+        let src = x.data();
+        let mut offset = 0usize;
+        for (out, &sz) in outputs.iter_mut().zip(sizes.iter()) {
+            for o in 0..outer {
+                let src_base = (o * dim + offset) * inner;
+                let dst_base = o * sz * inner;
+                out.data_mut()[dst_base..dst_base + sz * inner]
+                    .copy_from_slice(&src[src_base..src_base + sz * inner]);
+            }
+            offset += sz;
+        }
+        Ok(())
+    }
+}
+
+/// `Cast`: retags the element type. Values are stored as `f32`; casting to
+/// integer types truncates toward zero, everything else passes through.
+pub struct Cast {
+    to: crate::tensor::DataType,
+}
+
+impl Cast {
+    /// Build a kernel from parsed attributes (`to`, an ONNX dtype enum).
+    pub fn new(attrs: &[Attribute]) -> Result<Self> {
+        let to = attr_int(attrs, "to", 0);
+        Ok(Self {
+            to: crate::tensor::DataType::from_onnx(to as i32)?,
+        })
+    }
+}
+
+impl Operator for Cast {
+    fn op_type(&self) -> &'static str {
+        "Cast"
+    }
+    fn infer(&self, inputs: &[Option<Vec<usize>>]) -> Result<Vec<Vec<usize>>> {
+        Ok(vec![inputs[0]
+            .clone()
+            .ok_or(DnnError::Infer("Cast input"))?])
+    }
+    fn run(&self, inputs: &[&Tensor], outputs: &mut [Tensor]) -> Result<()> {
+        outputs[0].set_dtype(self.to);
+        match self.to {
+            crate::tensor::DataType::Int8
+            | crate::tensor::DataType::Int16
+            | crate::tensor::DataType::Int32
+            | crate::tensor::DataType::Int64 => {
+                for (o, &v) in outputs[0]
+                    .data_mut()
+                    .iter_mut()
+                    .zip(inputs[0].data().iter())
+                {
+                    *o = v.trunc();
+                }
+            }
+            _ => {
+                outputs[0].data_mut().copy_from_slice(inputs[0].data());
+            }
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -1512,6 +2593,89 @@ mod tests {
     #[test]
     fn conv_rejects_zero_stride() {
         let op = Conv::new(&[attr("kernel_shape", &[3, 3]), attr("strides", &[0, 0])]);
+        assert!(op.is_err());
+    }
+
+    #[test]
+    fn conv_transpose_upsamples_identity_kernel() {
+        // kernel [2,2], weight all ones, input 1x1 -> output 2x2 filled with x.
+        let op = ConvTranspose::new(&[attr("kernel_shape", &[2, 2])]).unwrap();
+        let x = Tensor::from_data(DataType::Float, &[1, 1, 1, 1], vec![3.0]).unwrap();
+        let w = Tensor::from_data(DataType::Float, &[1, 1, 2, 2], vec![1.0; 4]).unwrap();
+        let shapes = op
+            .infer(&[Some(x.shape().to_vec()), Some(w.shape().to_vec())])
+            .unwrap();
+        assert_eq!(shapes, vec![vec![1, 1, 2, 2]]);
+        let mut outs = [Tensor::new(DataType::Float, &[1, 1, 2, 2])];
+        op.run(&[&x, &w], &mut outs).unwrap();
+        assert_eq!(outs[0].data(), &[3.0, 3.0, 3.0, 3.0]);
+    }
+
+    #[test]
+    fn conv_transpose_stride2_output_size_and_values() {
+        // Input 1x1x2x2 with values [[1,2],[3,4]], 1x1 kernel of weight 1,
+        // stride 2 -> per ONNX: out = (in-1)*s + k = 3, so a 3x3 output with
+        // the values scattered on a 2-px grid.
+        let op =
+            ConvTranspose::new(&[attr("kernel_shape", &[1, 1]), attr("strides", &[2, 2])]).unwrap();
+        let x =
+            Tensor::from_data(DataType::Float, &[1, 1, 2, 2], vec![1.0, 2.0, 3.0, 4.0]).unwrap();
+        let w = Tensor::from_data(DataType::Float, &[1, 1, 1, 1], vec![1.0]).unwrap();
+        let shapes = op
+            .infer(&[Some(x.shape().to_vec()), Some(w.shape().to_vec())])
+            .unwrap();
+        assert_eq!(shapes, vec![vec![1, 1, 3, 3]]);
+        let mut outs = [Tensor::new(DataType::Float, &[1, 1, 3, 3])];
+        op.run(&[&x, &w], &mut outs).unwrap();
+        assert_eq!(outs[0].data(), &[1.0, 0.0, 2.0, 0.0, 0.0, 0.0, 3.0, 0.0, 4.0]);
+    }
+
+    #[test]
+    fn conv_transpose_output_padding_extends() {
+        // Same setup but with output_padding=1 -> out = 3 + 1 = 4.
+        let op = ConvTranspose::new(&[
+            attr("kernel_shape", &[1, 1]),
+            attr("strides", &[2, 2]),
+            attr("output_padding", &[1, 1]),
+        ])
+        .unwrap();
+        let x =
+            Tensor::from_data(DataType::Float, &[1, 1, 2, 2], vec![1.0, 2.0, 3.0, 4.0]).unwrap();
+        let w = Tensor::from_data(DataType::Float, &[1, 1, 1, 1], vec![1.0]).unwrap();
+        let shapes = op
+            .infer(&[Some(x.shape().to_vec()), Some(w.shape().to_vec())])
+            .unwrap();
+        assert_eq!(shapes, vec![vec![1, 1, 4, 4]]);
+        let mut outs = [Tensor::new(DataType::Float, &[1, 1, 4, 4])];
+        op.run(&[&x, &w], &mut outs).unwrap();
+        assert_eq!(
+            outs[0].data(),
+            &[
+                1.0, 0.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 3.0, 0.0, 4.0, 0.0, 0.0, 0.0, 0.0, 0.0
+            ]
+        );
+    }
+
+    #[test]
+    fn conv_transpose_bias_adds_per_channel() {
+        let op = ConvTranspose::new(&[attr("kernel_shape", &[1, 1])]).unwrap();
+        let x = Tensor::from_data(DataType::Float, &[1, 1, 1, 1], vec![2.0]).unwrap();
+        let w = Tensor::from_data(DataType::Float, &[1, 1, 1, 1], vec![1.0]).unwrap();
+        let b = Tensor::from_data(DataType::Float, &[1], vec![5.0]).unwrap();
+        let shapes = op
+            .infer(&[Some(x.shape().to_vec()), Some(w.shape().to_vec())])
+            .unwrap();
+        assert_eq!(shapes, vec![vec![1, 1, 1, 1]]);
+        let mut outs = [Tensor::new(DataType::Float, &[1, 1, 1, 1])];
+        op.run(&[&x, &w, &b], &mut outs).unwrap();
+        assert_eq!(outs[0].data(), &[7.0]);
+    }
+
+    #[test]
+    fn conv_transpose_rejects_autopad() {
+        let mut a = attr("auto_pad", &[]);
+        a.s = "SAME_UPPER".to_string();
+        let op = ConvTranspose::new(&[attr("kernel_shape", &[2, 2]), a]);
         assert!(op.is_err());
     }
 
@@ -1625,5 +2789,183 @@ mod tests {
         op.run(&[&a, &b], &mut outs).unwrap();
         // [19 22; 43 50]
         assert_eq!(outs[0].data(), &[19.0, 22.0, 43.0, 50.0]);
+    }
+
+    #[test]
+    fn add_broadcast_scalar() {
+        let op = BinaryElementwise::new(BinaryKind::Add);
+        let x = Tensor::from_data(DataType::Float, &[2, 2], vec![1.0, 2.0, 3.0, 4.0]).unwrap();
+        let b = Tensor::from_data(DataType::Float, &[1], vec![10.0]).unwrap();
+        let mut outs = [Tensor::new(DataType::Float, &[2, 2])];
+        op.run(&[&x, &b], &mut outs).unwrap();
+        assert_eq!(outs[0].data(), &[11.0, 12.0, 13.0, 14.0]);
+    }
+
+    #[test]
+    fn mul_sub_min_max_elementwise() {
+        let x = Tensor::from_data(DataType::Float, &[3], vec![1.0, 6.0, 4.0]).unwrap();
+        let y = Tensor::from_data(DataType::Float, &[3], vec![2.0, 3.0, 5.0]).unwrap();
+        let mut outs = [Tensor::new(DataType::Float, &[3])];
+        for (kind, expected) in [
+            (BinaryKind::Mul, &[2.0, 18.0, 20.0][..]),
+            (BinaryKind::Sub, &[-1.0, 3.0, -1.0][..]),
+            (BinaryKind::Min, &[1.0, 3.0, 4.0][..]),
+            (BinaryKind::Max, &[2.0, 6.0, 5.0][..]),
+        ] {
+            BinaryElementwise::new(kind)
+                .run(&[&x, &y], &mut outs)
+                .unwrap();
+            assert_eq!(outs[0].data(), expected, "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn div_broadcast_infer_shape() {
+        let op = BinaryElementwise::new(BinaryKind::Div);
+        let shapes = op.infer(&[Some(vec![2, 1, 4]), Some(vec![3, 1])]).unwrap();
+        assert_eq!(shapes, vec![vec![2, 3, 4]]);
+    }
+
+    #[test]
+    fn clip_with_runtime_bounds() {
+        let op = Clip::new(&[]);
+        let x = Tensor::from_data(DataType::Float, &[4], vec![-3.0, 0.5, 7.0, 2.0]).unwrap();
+        let lo = Tensor::from_data(DataType::Float, &[1], vec![-1.0]).unwrap();
+        let hi = Tensor::from_data(DataType::Float, &[1], vec![3.0]).unwrap();
+        let mut outs = [Tensor::new(DataType::Float, &[4])];
+        op.run(&[&x, &lo, &hi], &mut outs).unwrap();
+        assert_eq!(outs[0].data(), &[-1.0, 0.5, 3.0, 2.0]);
+    }
+
+    #[test]
+    fn reduce_mean_axis_attr() {
+        let op = Reduce::new(ReduceKind::Mean, &[attr("axes", &[1])]);
+        let x = Tensor::from_data(DataType::Float, &[2, 2], vec![1.0, 2.0, 3.0, 4.0]).unwrap();
+        let shapes = op.infer(&[Some(x.shape().to_vec()), None]).unwrap();
+        assert_eq!(shapes, vec![vec![2, 1]]);
+        let mut outs = [Tensor::new(DataType::Float, &[2, 1])];
+        op.run(&[&x], &mut outs).unwrap();
+        assert_eq!(outs[0].data(), &[1.5, 3.5]);
+    }
+
+    #[test]
+    fn reduce_sum_all_axes_keepdims_false() {
+        let op = Reduce::new(ReduceKind::Sum, &[attr("keepdims", &[0])]);
+        let x = Tensor::from_data(DataType::Float, &[2, 2], vec![1.0, 2.0, 3.0, 4.0]).unwrap();
+        let shapes = op.infer(&[Some(x.shape().to_vec()), None]).unwrap();
+        assert_eq!(shapes, vec![Vec::<usize>::new()]);
+        let mut outs = [Tensor::new(DataType::Float, &[])];
+        op.run(&[&x], &mut outs).unwrap();
+        assert_eq!(outs[0].data(), &[10.0]);
+    }
+
+    #[test]
+    fn global_average_pool_nchw() {
+        let op = GlobalAveragePool;
+        let x =
+            Tensor::from_data(DataType::Float, &[1, 1, 2, 2], vec![1.0, 2.0, 3.0, 4.0]).unwrap();
+        let shapes = op.infer(&[Some(x.shape().to_vec())]).unwrap();
+        assert_eq!(shapes, vec![vec![1, 1, 1, 1]]);
+        let mut outs = [Tensor::new(DataType::Float, &[1, 1, 1, 1])];
+        op.run(&[&x], &mut outs).unwrap();
+        assert_eq!(outs[0].data(), &[2.5]);
+    }
+
+    #[test]
+    fn shape_op_lists_dims() {
+        let op = Shape;
+        let x = Tensor::from_data(DataType::Float, &[2, 3, 4], vec![0.0; 24]).unwrap();
+        let mut outs = [Tensor::new(DataType::Float, &[3])];
+        op.run(&[&x], &mut outs).unwrap();
+        assert_eq!(outs[0].data(), &[2.0, 3.0, 4.0]);
+    }
+
+    #[test]
+    fn gather_axis_0() {
+        let op = Gather::new(&[]);
+        let data = Tensor::from_data(DataType::Float, &[3, 2], vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0])
+            .unwrap();
+        let idx = Tensor::from_data(DataType::Float, &[2], vec![2.0, 0.0]).unwrap();
+        let shapes = op
+            .infer(&[Some(data.shape().to_vec()), Some(idx.shape().to_vec())])
+            .unwrap();
+        assert_eq!(shapes, vec![vec![2, 2]]);
+        let mut outs = [Tensor::new(DataType::Float, &[2, 2])];
+        op.run(&[&data, &idx], &mut outs).unwrap();
+        assert_eq!(outs[0].data(), &[5.0, 6.0, 1.0, 2.0]);
+    }
+
+    #[test]
+    fn squeeze_unsqueeze_shapes_and_passthrough() {
+        let sq = Squeeze::new(&[attr("axes", &[1])]);
+        assert_eq!(
+            sq.infer(&[Some(vec![2, 1, 3]), None]).unwrap(),
+            vec![vec![2, 3]]
+        );
+
+        let unsq = Unsqueeze::new(&[attr("axes", &[0, -1])]);
+        assert_eq!(
+            unsq.infer(&[Some(vec![2, 3]), None]).unwrap(),
+            vec![vec![1, 2, 3, 1]]
+        );
+
+        let x = Tensor::from_data(DataType::Float, &[2, 3], vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0])
+            .unwrap();
+        let mut outs = [Tensor::new(DataType::Float, &[1, 2, 3, 1])];
+        unsq.run(&[&x], &mut outs).unwrap();
+        assert_eq!(outs[0].data(), x.data());
+    }
+
+    #[test]
+    fn flatten_default_axis() {
+        let op = Flatten::new(&[]);
+        assert_eq!(
+            op.infer(&[Some(vec![2, 3, 4]), None]).unwrap(),
+            vec![vec![2, 12]]
+        );
+    }
+
+    #[test]
+    fn split_equal_parts() {
+        let mut num_outputs = attr("num_outputs", &[]);
+        num_outputs.i = 2;
+        let op = Split::new(&[num_outputs]);
+        let x = Tensor::from_data(DataType::Float, &[4], vec![1.0, 2.0, 3.0, 4.0]).unwrap();
+        let shapes = op.infer(&[Some(x.shape().to_vec()), None]).unwrap();
+        assert_eq!(shapes, vec![vec![2], vec![2]]);
+        let mut outs = [
+            Tensor::new(DataType::Float, &[2]),
+            Tensor::new(DataType::Float, &[2]),
+        ];
+        op.run(&[&x], &mut outs).unwrap();
+        assert_eq!(outs[0].data(), &[1.0, 2.0]);
+        assert_eq!(outs[1].data(), &[3.0, 4.0]);
+    }
+
+    #[test]
+    fn split_explicit_sizes() {
+        let op = Split::new(&[attr("split", &[1, 3])]);
+        let x = Tensor::from_data(DataType::Float, &[4], vec![1.0, 2.0, 3.0, 4.0]).unwrap();
+        let shapes = op.infer(&[Some(x.shape().to_vec()), None]).unwrap();
+        assert_eq!(shapes, vec![vec![1], vec![3]]);
+        let mut outs = [
+            Tensor::new(DataType::Float, &[1]),
+            Tensor::new(DataType::Float, &[3]),
+        ];
+        op.run(&[&x], &mut outs).unwrap();
+        assert_eq!(outs[0].data(), &[1.0]);
+        assert_eq!(outs[1].data(), &[2.0, 3.0, 4.0]);
+    }
+
+    #[test]
+    fn cast_to_int32_truncates() {
+        let mut a = attr("to", &[]);
+        a.i = 6; // ONNX INT32
+        let op = Cast::new(&[a]).unwrap();
+        let x = Tensor::from_data(DataType::Float, &[3], vec![1.7, -2.3, 3.0]).unwrap();
+        let mut outs = [Tensor::new(DataType::Int32, &[3])];
+        op.run(&[&x], &mut outs).unwrap();
+        assert_eq!(outs[0].dtype(), DataType::Int32);
+        assert_eq!(outs[0].data(), &[1.0, -2.0, 3.0]);
     }
 }
