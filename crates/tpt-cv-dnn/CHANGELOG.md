@@ -26,3 +26,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   mismatches, and device errors.
 - `no_std` support (default `std` + `alloc` + `cpu`); scalar fallback for the
   `portable-simd` feature.
+- `bridge`: `Image<T>` (from `tpt-cv-core`) ↔ NCHW/NHWC `Tensor` conversion,
+  zero-copy where layout permits.
+- `benchmark`: CPU-vs-GPU backend timing harness, plus a `conv` bench.
+- `ops`: standalone elementwise `Add`/`Sub`/`Mul`/`Div`/`Min`/`Max` with
+  multidirectional broadcasting, and standalone `Clip`.
+- `ops`: `ConvTranspose` (2-D transposed convolution: strides/pads/dilations/
+  groups/`output_padding`, scatter-accumulation kernel).
+- `ops`: reduction ops `ReduceMean`/`ReduceSum` and a dedicated NCHW
+  `GlobalAveragePool`.
+- `ops`: shape/tensor-manipulation ops `Gather`, `Squeeze`/`Unsqueeze`,
+  `Flatten`, `Split`, `Cast`, `Shape`.
+- `ops`: quantization — `QuantizeLinear`/`DequantizeLinear` (scalar-scale u8/
+  i8) and `QLinearConv` (NCHW rank-4, 2-D kernels, integer accumulation with
+  round-ties-even requantization); the ONNX parser now decodes `raw_data` per
+  declared dtype (u8/i8/i16/i32/i64/double/f16) instead of assuming f32.
+- `examples/run_model.rs`: load a real exported ONNX file (`tiny_cnn.onnx`)
+  through `Session` end-to-end.

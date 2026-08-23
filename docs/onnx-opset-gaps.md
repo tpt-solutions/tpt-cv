@@ -42,6 +42,9 @@ and end-to-end constructed graphs (`crates/tpt-cv-dnn/tests/end_to_end.rs`).
 | `Flatten` | Axis-based 2-D reshape. |
 | `Split` | Equal parts via `num_outputs`, or explicit sizes (`split` input/attr). |
 | `Cast` | Dtype retag; truncation for integer targets. |
+| `QuantizeLinear` / `DequantizeLinear` | Scalar scale; u8/i8 zero points. CPU backend only. |
+| `QLinearConv` | INT8 conv: NCHW rank-4, 2-D kernels, explicit pads, dilation, optional bias; i64 accumulation + round-ties-even requantization. `group = 1`, `auto_pad` NOTSET only. CPU backend only. |
+
 
 All of the above have CPU/SIMD kernels; a subset
 (`Conv`, `MatMul`/`Gemm`, `Relu`/`LeakyRelu`/`Sigmoid`, `MaxPool`/`AveragePool`,
@@ -80,9 +83,9 @@ are the most likely to block a real exported model:
   `Softsign`, `ThresholdedRelu`, `PRelu` (channel-wise).
 
 **Convolution family**
-- `ConvTranspose` (used by segmentation/decoder upsampling),
 - `DepthwiseConv` (expressible via `Conv` `group`, so partially covered),
 - 3D convolutions.
+
 
 **Pooling / sampling**
 - `ROIPool`, `MaxRoiPool`, `AveragePool` with `ceil_mode` corner cases,
@@ -96,9 +99,12 @@ are the most likely to block a real exported model:
 - `If`, `Loop`, `Scan`, `Sequence*` ops — no dynamic control flow.
 
 **Quantization**
-- `QLinearConv`, `MatMulInteger`, `DequantizeLinear`, `QuantizeLinear` —
-  INT8/INT4 quantized graphs are not supported; only float32 tensors are
-  executed.
+- `MatMulInteger`, `ConvInteger`; per-axis (channel-wise) scales for
+  `QuantizeLinear`/`DequantizeLinear`; grouped `QLinearConv`; `auto_pad`
+  modes other than NOTSET for `QLinearConv`. (`QLinearConv`,
+  `DequantizeLinear`, `QuantizeLinear` with scalar scales are now
+  implemented — see `crates/tpt-cv-dnn/tests/model_zoo.rs`.)
+
 
 **Opset versions**
 - Coverage targets opset **~7–13** shape/semantics. Newer per-op attribute

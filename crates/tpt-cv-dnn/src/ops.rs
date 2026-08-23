@@ -2377,11 +2377,7 @@ impl Operator for QLinearConv {
     }
 }
 
-fn qlinear_conv_run(
-    k: &QLinearConv,
-    inputs: &[&Tensor],
-    outputs: &mut [Tensor],
-) -> Result<()> {
+fn qlinear_conv_run(k: &QLinearConv, inputs: &[&Tensor], outputs: &mut [Tensor]) -> Result<()> {
     if inputs.len() < 8 {
         return Err(DnnError::ValueError(
             "QLinearConv needs x,x_scale,x_zp,w,w_scale,w_zp,y_scale,y_zp[,B]",
@@ -2422,9 +2418,10 @@ fn qlinear_conv_run(
     if w.numel() != expected_w {
         return Err(DnnError::ShapeMismatch("QLinearConv weight shape mismatch"));
     }
-    if c_in_g * 1 != c_in && c_in_g != c_in {
-        return Err(DnnError::Unsupported("QLinearConv group conv"));
+    if c_in_g != c_in {
+        return Err(DnnError::Unsupported("QLinearConv grouped conv"));
     }
+
     let pt = k.pad_begin(0);
     let pl = k.pad_begin(1);
     let out_h = outputs[0].shape()[2];
@@ -2435,7 +2432,6 @@ fn qlinear_conv_run(
     let od = outputs[0].data_mut();
     let requant = xs * ws / ys;
     let (qmin, qmax) = saturation_range(Some(inputs[Y_ZP_IDX].dtype()));
-
 
     for bn in 0..n {
         for oc in 0..c_out {
@@ -2479,10 +2475,8 @@ fn qlinear_conv_run(
     Ok(())
 }
 
-
 /// Build a kernel for `op_type` from parsed attributes.
 pub fn build(op_type: &str, attrs: &[Attribute]) -> Result<alloc::boxed::Box<dyn Operator>> {
-
     let boxed: alloc::boxed::Box<dyn Operator> = match op_type {
         "Relu" => Box::new(Relu),
         "LeakyRelu" => Box::new(LeakyRelu::new(attrs)),
@@ -3296,7 +3290,6 @@ mod tests {
     fn quantize_dequantize_roundtrip() {
         let mut x = Tensor::new(DataType::Float, &[6]);
         x.data_mut()
-
             .copy_from_slice(&[-1.0, -0.5, 0.0, 0.25, 0.5, 1.2]);
         let scale = scalar_tensor(0.01);
         let step = scale.data()[0];
@@ -3319,7 +3312,6 @@ mod tests {
         for (orig, back) in x.data().iter().zip(outd[0].data()) {
             assert!((orig - back).abs() <= step / 2.0 + 1e-6);
         }
-
     }
 
     #[test]
@@ -3341,7 +3333,6 @@ mod tests {
     #[test]
     fn qlinear_conv_matches_float_conv() {
         fn kattr(name: &str, ints: &[i64]) -> Attribute {
-
             Attribute {
                 name: name.to_string(),
                 i: 0,
@@ -3394,11 +3385,8 @@ mod tests {
         assert_eq!(shapes[0], vec![1, 1, 4, 4]);
 
         let mut outs = [Tensor::new(DataType::Uint8, &shapes[0])];
-        op.run(
-            &[&x, &xs, &xzp, &w, &ws, &wzp, &ys, &yzp],
-            &mut outs,
-        )
-        .unwrap();
+        op.run(&[&x, &xs, &xzp, &w, &ws, &wzp, &ys, &yzp], &mut outs)
+            .unwrap();
 
         // Independent reference: dequantize inputs by hand, convolve in f32,
         // requantize, compare exactly (integer math must match bit-for-bit).
@@ -3407,8 +3395,7 @@ mod tests {
             .iter()
             .map(|&v| (v - 128.0) * (1.0 / 128.0))
             .collect();
-        let dqw: Vec<f32> =
-            w.data().iter().map(|&v| (v - 0.0) * (1.0 / 64.0)).collect();
+        let dqw: Vec<f32> = w.data().iter().map(|&v| (v - 0.0) * (1.0 / 64.0)).collect();
         let mut expected = [0f32; 16];
         for oh in 0..4usize {
             for ow in 0..4usize {
@@ -3420,8 +3407,7 @@ mod tests {
                         if iy < 0 || ix < 0 || iy >= 4 || ix >= 4 {
                             continue;
                         }
-                        acc += dqx[iy as usize * 4 + ix as usize]
-                            * dqw[ky * 3 + kx];
+                        acc += dqx[iy as usize * 4 + ix as usize] * dqw[ky * 3 + kx];
                     }
                 }
                 expected[oh * 4 + ow] = acc;
@@ -3440,5 +3426,3 @@ mod tests {
         }
     }
 }
-
-

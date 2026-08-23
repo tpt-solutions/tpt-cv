@@ -114,3 +114,59 @@ with open(DATA_PATH, "w") as f:
     f.write("];\n")
 
 print("wrote", DATA_PATH)
+
+# ---------------------------------------------------------------------------
+# Model zoo: INT8 quantization fixtures (QuantizeLinear/DequantizeLinear/
+# QLinearConv). These exercise tpt-cv-dnn's quantized operator subset; the
+# runtime keeps quantized values exactly in its f32 activation buffer.
+# ---------------------------------------------------------------------------
+
+x_q = np.array([[129, 131], [133, 135]], dtype=np.uint8).reshape(1, 1, 2, 2)
+w_q = np.ones((1, 1, 2, 2), dtype=np.int8)
+xs_scale = np.float32(1.0 / 128.0)
+ws_scale = np.float32(1.0 / 64.0)
+ys_scale = np.float32(0.002)          # output scale (see tests/model_zoo.rs)
+xzp = np.uint8(128)
+wzp = np.int8(0)
+yzp = np.uint8(128)
+
+qnodes = [
+    helper.make_node(
+        "QLinearConv",
+        ["X", "xs", "xzp", "W", "ws", "wzp", "ys", "yzp"],
+        ["Q"],
+        kernel_shape=[2, 2], strides=[1, 1], pads=[0, 0, 0, 0],
+    ),
+    helper.make_node("DequantizeLinear", ["Q", "ys", "yzp"], ["output"]),
+]
+qinits = [
+    init("xs", np.array(xs_scale, dtype=np.float32)),
+    init("ws", np.array(ws_scale, dtype=np.float32)),
+    init("ys", np.array(ys_scale, dtype=np.float32)),
+    init("xzp", np.array(xzp)),
+    init("wzp", np.array(wzp)),
+    init("yzp", np.array(yzp)),
+    init("W", w_q),
+]
+
+qgraph = helper.make_graph(
+    qnodes,
+    "qlinear_conv",
+    inputs=[helper.make_tensor_value_info(
+        "X", TensorProto.UINT8, [1, 1, 2, 2])],
+    outputs=[helper.make_tensor_value_info(
+        "output", TensorProto.FLOAT, [1, 1, 1, 1])],
+    initializer=qinits,
+)
+qmodel = helper.make_model(qgraph, opset_imports=[helper.make_opsetid("", 13)])
+qmodel.ir_version = 8
+onnx.checker.check_model(qmodel)
+QMODEL_PATH = os.path.join(MODEL_DIR, "quantized_conv.onnx")
+onnx.save(qmodel, QMODEL_PATH)
+print("wrote", QMODEL_PATH)
+
+qsess = ort.InferenceSession(QMODEL_PATH, providers=["CPUExecutionProvider"])
+
+qout = qsess.run(None, {"X": x_q})[0].reshape(-1)
+print("quantized conv ref output:", qout.tolist())
+

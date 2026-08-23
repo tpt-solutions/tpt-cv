@@ -79,7 +79,6 @@ impl DataType {
             DataType::Int8 | DataType::Uint8 | DataType::Bool => 1,
         }
     }
-
 }
 
 /// Hard upper bound on tensor rank accepted by the runtime. Real inference

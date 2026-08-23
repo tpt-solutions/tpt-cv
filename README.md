@@ -34,16 +34,16 @@ devices. `tpt-cv` is memory-safe, permissively licensed, and universally deploya
 
 | Crate | Description |
 |-------|-------------|
-| [`tpt-cv-core`](crates/tpt-cv-core) | Zero-copy image buffers, color spaces, pixel math (`no_std`, ARM/embedded verified) |
-| [`tpt-cv-filter`](crates/tpt-cv-filter) | Separable convolutions, blurs, Sobel/Scharr, Canny, morphological ops (`no_std`, SIMD) |
-| [`tpt-cv-feature`](crates/tpt-cv-feature) | FAST corner detector, ORB descriptors, brute-force + LSH matching |
-| [`tpt-cv-geo`](crates/tpt-cv-geo) | Homography/perspective warp, pinhole camera model, lens distortion, epipolar geometry |
-| [`tpt-cv-dnn`](crates/tpt-cv-dnn) | Clean-room ONNX inference runtime, CPU SIMD + `wgpu` GPU, numeric parity vs. reference |
+| [`tpt-cv-core`](crates/tpt-cv-core) | Zero-copy image buffers, color spaces (RGB/BGR/Gray/HSV/YUV/YCbCr/Lab), pixel math (`no_std`, ARM/embedded verified) |
+| [`tpt-cv-filter`](crates/tpt-cv-filter) | Separable convolutions, blurs, Sobel/Scharr, Canny, bilateral, median, Hough, adaptive threshold, morphology (`no_std`, SIMD) |
+| [`tpt-cv-feature`](crates/tpt-cv-feature) | FAST corner detector, ORB descriptors, brute-force + LSH matching, Lucas-Kanade optical flow, pose-from-matches |
+| [`tpt-cv-geo`](crates/tpt-cv-geo) | Homography/perspective warp, pinhole camera model, lens distortion, epipolar geometry, PnP solver |
+| [`tpt-cv-dnn`](crates/tpt-cv-dnn) | Clean-room ONNX inference runtime, CPU SIMD + `wgpu` GPU, INT8 quantization, numeric parity vs. reference |
 
 ## Demos
 
 - [`document-scanner-wasm`](demos/document-scanner-wasm) — web-native real-time
-  document & barcode scanner (WASM). The full pipeline (grayscale → Gaussian blur →
+  document scanner (WASM). The full pipeline (grayscale → Gaussian blur →
   Canny → largest-quadrilateral → perspective warp) is verified by an offline
   synthetic-image test; the live-browser run is the remaining manual milestone.
 - [`defect-inspector`](demos/defect-inspector) — high-throughput edge defect
@@ -117,16 +117,28 @@ cargo deny check
 
 ## Status
 
-All five core crates and both demos are implemented and pass `cargo test` /
+All five core crates and three demos are implemented and pass `cargo test` /
 `cargo clippy` / `cargo doc` on the workspace. Highlights:
 
 - **`tpt-cv-dnn`** loads real exported ONNX models (opset 13) and matches an
   independent `onnxruntime` reference to <1e-3; the `wgpu` GPU path matches the CPU
-  path to ~1e-6. See [`docs/onnx-opset-gaps.md`](docs/onnx-opset-gaps.md) for the
-  supported operator subset and known gaps.
+  path to ~1e-6. Operator coverage now includes elementwise ops, `ConvTranspose`,
+  reductions, shape ops, and INT8 quantization (`QLinearConv` + quantize/dequantize).
+  See [`docs/onnx-opset-gaps.md`](docs/onnx-opset-gaps.md) for the supported
+  operator subset and known gaps; see [`docs/model-zoo.md`](docs/model-zoo.md)
+  for known-working fixtures.
+- **`tpt-cv-feature`** adds sparse Lucas-Kanade optical flow and a
+  `recover_pose_from_matches` wrapper; **`tpt-cv-geo`** adds a PnP solver.
+- **`tpt-cv-filter`** adds bilateral/median filters, Hough line/circle detection,
+  and adaptive thresholding. **`tpt-cv-core`** adds YCbCr and CIE L\*a\*b\* color
+  conversions.
+- **`filter::pipeline`** provides a declarative zero-copy pipeline abstraction with
+  allocation-free ping-pong buffer reuse across repeated frames.
 - **`no_std`** is verified on an ARM Cortex-M target for `tpt-cv-core` and
   `tpt-cv-filter`.
-- **Fuzzing** covers the ONNX parser (`fuzz/`) so malformed models never panic or UB.
+- **Fuzzing** covers the ONNX parser and session runner (`fuzz/`) so malformed
+  models never panic or UB. Security hardening (overflow checks, shape caps,
+  validated casts) is documented in [`docs/security-audit-2026-08.md`](docs/security-audit-2026-08.md).
 
 Remaining work is external/publishing: crates.io release, `v1.0.0` tag, and Pages
 deploys for the demos. See [`todo.md`](todo.md) and [`CHANGELOG.md`](CHANGELOG.md).
@@ -138,6 +150,9 @@ deploys for the demos. See [`todo.md`](todo.md) and [`CHANGELOG.md`](CHANGELOG.m
   function mappings.
 - [`docs/starter-template.md`](docs/starter-template.md) — bootstrap a minimal new
   project on top of `tpt-cv`.
+- [`docs/model-zoo.md`](docs/model-zoo.md) — known-working ONNX fixtures, including INT8
+  quantization.
+
 
 - [`docs/adr/0001-spec-clarifications.md`](docs/adr/0001-spec-clarifications.md) — the
   four `spec.txt` clarifications (no `spark`, clean-room ONNX, peripheral deps in demos

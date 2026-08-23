@@ -58,8 +58,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       # AGENTS.md mandates warning-free `cargo doc`; this job enforces it.
+      # rustdoc flags cannot be passed after `--`, so route them via RUSTDOCFLAGS.
       - name: doc (workspace, deny warnings)
-        run: cargo doc --no-deps --workspace -- -D warnings
+        env:
+          RUSTDOCFLAGS: "-D warnings"
+        run: cargo doc --no-deps --workspace
 
   msrv:
     name: MSRV (1.85.0)
@@ -74,25 +77,36 @@ jobs:
       - name: check (workspace)
         run: cargo check --workspace --all-targets
 
-  publish-dry-run:
-    name: publish --dry-run
+  publish:
+    name: publish to crates.io
+    # Only the dependency-free crate can be `--dry-run`-validated in CI: when a
+    # crate is published, cargo rewrites its workspace path deps to registry
+    # version deps, so a dependent crate's `cargo publish` needs its
+    # dependencies already live on crates.io. Publishing therefore runs on
+    # version tags in strict topological order (core first, then consumers).
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
+    env:
+      CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
     steps:
       - uses: actions/checkout@v4
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
 
-      # Validates crates.io metadata (README rendering, license files,
-      # missing fields) ahead of the actual publish day. Demo crates are
-      # `publish = false` and are skipped automatically.
-      - name: publish dry-run (published crates)
-        run: |-
-          cargo publish --dry-run -p tpt-cv-core
-          cargo publish --dry-run -p tpt-cv-filter
-          cargo publish --dry-run -p tpt-cv-feature
-          cargo publish --dry-run -p tpt-cv-geo
-          cargo publish --dry-run -p tpt-cv-dnn
+      - name: publish tpt-cv-core
+        run: cargo publish -p tpt-cv-core
+
+      # Retry after a short delay: crates.io index propagation can lag the
+      # previous publish, which would otherwise fail dependency resolution.
+      - name: publish tpt-cv-filter
+        run: for i in 1 2 3; do cargo publish -p tpt-cv-filter && break; sleep 30; done
+      - name: publish tpt-cv-feature
+        run: for i in 1 2 3; do cargo publish -p tpt-cv-feature && break; sleep 30; done
+      - name: publish tpt-cv-geo
+        run: for i in 1 2 3; do cargo publish -p tpt-cv-geo && break; sleep 30; done
+      - name: publish tpt-cv-dnn
+        run: for i in 1 2 3; do cargo publish -p tpt-cv-dnn && break; sleep 30; done
 
   deny:
     name: cargo-deny

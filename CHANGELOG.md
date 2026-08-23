@@ -20,7 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   variants), separable convolution, Gaussian blur, Sobel/Scharr, Canny,
   morphology (erode/dilate/open/close), `portable-simd` inner loop (nightly,
   scalar fallback). `tpt-cv-geo` perspective warp + homography. WASM
-  document-scanner demo (`getUserMedia` → canny → quad → warp → barcode overlay)
+  document-scanner demo (`getUserMedia` → canny → quad → warp)
   with an offline synthetic-pipeline test.
 - **Phase 2 — `tpt-cv-feature` + full `tpt-cv-geo` + MVP2.** FAST + ORB
   (BRIEF + orientation), brute-force and LSH matchers; pinhole camera,
@@ -59,6 +59,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `docs/security-audit-2026-08.md`: `unsafe`-block review, ONNX
   shape-inference panic/overflow gaps, the `wasm32` frame-size check, and wgpu
   buffer allocation exposure (report only).
+
+### Added (Phase 6 — capability expansion)
+- **`tpt-cv-dnn` operator coverage.** Standalone elementwise ops
+  (`Add`/`Sub`/`Mul`/`Div`/`Clip`/`Min`/`Max` with multidirectional
+  broadcasting), `ConvTranspose` (strides/pads/dilations/groups/output_padding),
+  reduction ops (`ReduceMean`/`ReduceSum`/`GlobalAveragePool`), shape ops
+  (`Gather`/`Squeeze`/`Unsqueeze`/`Flatten`/`Split`/`Cast`/`Shape`), and INT8
+  quantization (`QLinearConv`, `DequantizeLinear`/`QuantizeLinear`). The ONNX
+  parser now decodes `raw_data` per declared dtype, and `docs/onnx-opset-gaps.md`
+  documents the expanded supported-operator subset.
+- **`tpt-cv-geo`.** PnP solver (`solvePnP` equivalent: DLT + Hartley
+  normalization + Gauss-Newton refinement).
+- **`tpt-cv-filter`.** Bilateral filter, median filter, Hough transform
+  (line + circle), and public adaptive thresholding.
+- **`tpt-cv-feature`.** Sparse Lucas-Kanade optical flow (`track_points`) and a
+  `recover_pose_from_matches` convenience wrapper over the epipolar code.
+- **`tpt-cv-core`.** YCbCr (BT.601) and CIE L\*a\*b\* (D65) color conversions.
+- **Pipeline abstraction.** Declarative zero-copy `filter::pipeline`
+  (`Pipeline`/`Stage`/`PipelineRunner`) with allocation-free ping-pong buffer
+  reuse across repeated frames.
+- **Model zoo.** Quantized INT8 ONNX fixtures catalogued in `docs/model-zoo.md`
+  with executable known-answer graphs in `tests/model_zoo.rs`.
+
+### Added (tooling & CI)
+- `cargo doc --no-deps --workspace` CI job (warning-free docs enforced).
+- CI pinned to MSRV (`1.85.0`) alongside `stable`; `wasm-demo` CI job runs
+  `trunk build` for `document-scanner-wasm`; `publish-dry-run` CI job over the
+  five published crates.
+- `CODE_OF_CONDUCT.md`, `.github/ISSUE_TEMPLATE/`, `demos/defect-inspector`
+  README, README comparison table vs. `image`/`imageproc`, and `docs/`
+  starter-template + migration updates.
 
 ### Pending (external / blocked)
 - crates.io publish of the five crates, `v1.0.0` tag, and GitHub Pages demos

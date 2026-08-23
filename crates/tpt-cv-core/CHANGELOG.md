@@ -20,3 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `blend`, `clamp`, and `absdiff` writing into caller-provided destinations.
 - `no_std` support (default `std` + `alloc`); scalar fallback for the
   nightly-only `portable-simd` feature.
+- `color`: YCbCr (BT.601) conversions (`ycbcr_unit`, `rgb_from_ycbcr_unit`,
+  `rgb_to_ycbcr`, `ycbcr_to_rgb`) and CIE L\*a\*b\* (D65) conversions
+  (`lab_unit`, `rgb_from_lab_unit`), generic over sample type.
+- `examples/color_spaces.rs`: HSV/YCbCr/Lab round-trip walkthrough.

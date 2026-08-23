@@ -23,3 +23,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `simd`: SIMD-accelerated `convolve_x_f32_valid` behind `portable-simd` with an
   exact scalar fallback; `uses_simd()` reports the active path.
 - `no_std` support (default `std` + `alloc`).
+- `bilateral`: edge-preserving `bilateral_filter` (spatial + range Gaussian
+  weighting, allocation-free, `no_std` compatible).
+- `median`: order-statistic `median_filter` for impulse-noise removal
+  (allocation-free, `no_std` compatible).
+- `hough`: Hough transform line (`hough_lines`) and circle (`hough_circles`)
+  detection.
+- `adaptive`: standalone `adaptive_threshold` (`Method::Mean`/`Gaussian`,
+  `Polarity::Binary`/`BinaryInv`) for locally-lit scenes.
+- `pipeline`: declarative zero-copy `Pipeline`/`Stage`/`PipelineRunner`
+  abstraction chaining filter stages with automatic scratch-buffer reuse.
+- `examples/denoise_and_threshold.rs`: median + bilateral + adaptive-threshold
+  document-cleanup pipeline.

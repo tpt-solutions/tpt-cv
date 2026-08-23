@@ -20,7 +20,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `warp`: `warp_perspective` (bilinear sampling), `homography_quad_to_rect`,
   `homography_rect_to_quad` for document rectification.
 - `epipolar`: normalized 8-point fundamental matrix, RANSAC estimator with
-  Sampson distance, essential matrix conversion, and 4-solution decomposition.
+  Sampson distance, essential matrix conversion, and 4-solution decomposition;
+  `recover_pose_from_matches` (`cv::recoverPose` equivalent) selecting the
+  cheirality-consistent pose by least-squares triangulation vote.
 - `linalg`: small dense helpers (`Mat3`/`Vec3`, SVD via one-sided Jacobi,
   eigenvector extraction, least squares) with no external dependency.
 - `no_std` support (default `std` + `alloc`).
+- `pnp`: `solvePnP`-equivalent pose-from-correspondences solver (`solve_pnp`,
+  `solve_pnp_dlt` DLT with Hartley normalization + Gauss-Newton refinement,
+  `reprojection_error`, Rodrigues conversions).
+- `examples/calibration_ransac.rs`: Zhang calibration + RANSAC fundamental
+  matrix estimation on synthetic correspondences.
+- `examples/document_warp.rs`: homography + `warp_perspective` document
+  rectification.

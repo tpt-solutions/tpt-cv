@@ -39,7 +39,7 @@ cargo build --workspace
 cargo test --workspace
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
-cargo doc --no-deps --workspace
+cargo doc --no-deps --workspace   # rustdoc warnings are denied via RUSTDOCFLAGS="-D warnings" in CI
 cargo build --target wasm32-unknown-unknown --workspace
 cargo build -p tpt-cv-core --no-default-features --target thumbv7em-none-eabihf
 cargo deny check

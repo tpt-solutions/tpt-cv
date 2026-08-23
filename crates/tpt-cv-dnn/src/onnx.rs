@@ -365,18 +365,20 @@ fn decode_raw(dtype: &DataType, bytes: &[u8], out: &mut Vec<f32>) -> Result<()> 
         }
         DataType::Double => {
             for c in bytes.chunks_exact(8) {
-                out.push(f64::from_le_bytes([
-                    c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7],
-                ]) as f32);
+                out.push(
+                    f64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]) as f32,
+                );
             }
         }
         DataType::Int8 => out.extend(bytes.iter().map(|&b| i8::from_le_bytes([b]) as f32)),
         DataType::Uint8 | DataType::Bool => {
             out.extend(bytes.iter().map(|&b| f32::from(b)));
         }
-        DataType::Int16 => {
-            out.extend(bytes.chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]]) as f32))
-        }
+        DataType::Int16 => out.extend(
+            bytes
+                .chunks_exact(2)
+                .map(|c| i16::from_le_bytes([c[0], c[1]]) as f32),
+        ),
 
         DataType::Int32 => out.extend(bytes.chunks_exact(4).map(|c| le_i32(c) as f32)),
         DataType::Int64 => out.extend(bytes.chunks_exact(8).map(|c| {
@@ -417,7 +419,6 @@ fn half_to_f32(h: u16) -> f32 {
     };
     f32::from_bits(bits)
 }
-
 
 fn parse_value_info(mut r: Reader<'_>) -> Result<ValueInfo> {
     let mut name = String::new();

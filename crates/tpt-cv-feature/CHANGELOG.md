@@ -18,3 +18,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`alloc`-gated).
 - Core `Point` type and `hamming_distance` available without `alloc`.
 - `no_std` support (default `std` + `alloc`).
+- `optical_flow`: sparse Lucas-Kanade `track_points`/`TrackResult` — single-
+  level forward-additive tracking with bilinear sampling and a texture
+  (determinant) check.
+- `examples/orb_matching.rs`: ORB detect + describe + brute-force match
+  between an image pair.

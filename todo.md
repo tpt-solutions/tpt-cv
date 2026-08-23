@@ -221,7 +221,15 @@ intentional local backups — leave them alone, not a hygiene item.
   `Cast`, `Shape`. *Done: all implemented with static shape inference where the
   axes/sizes are attributes, run-time resolution otherwise; dynamic-axes shape
   inference returns `Err` rather than guessing.*
-- [ ] Quantization: `QLinearConv`, `DequantizeLinear`/`QuantizeLinear` (INT8 model support).
+- [x] Quantization: `QLinearConv`, `DequantizeLinear`/`QuantizeLinear` (INT8 model support).
+  *Done: scalar-scale u8/i8 quantize/dequantize plus `QLinearConv` (NCHW rank-4, 2-D
+  kernels, explicit pads, dilation, optional bias; integer i64 accumulation with
+  round-ties-even requantization). The parser now decodes `raw_data` per declared dtype
+  (u8/i8/i16/i32/i64/double/f16), fixing a latent f32-only assumption. Quantized ops run
+  on the CPU backend; wgpu falls back automatically. Known gaps: per-axis scales,
+  grouped QLinearConv, and `auto_pad` other than NOTSET are rejected. See
+  `tests/model_zoo.rs` and `ops::tests::quantize_*`.*
+
 - [ ] Update `docs/onnx-opset-gaps.md` as each lands. *Done for this batch — see the
   updated "Supported operators" table.* Once elementwise + `ConvTranspose` are
   in, attempt a first real parity run against a YOLO-tiny/MobileNet-SSD-class model.
@@ -268,8 +276,13 @@ intentional local backups — leave them alone, not a hygiene item.
   executed ping-pong style by a runner that owns its buffers so repeated frames run
   allocation-free. Contour/warp stages stay explicit calls in the demos since they change
   output representation (geometry, not pixels).*
-- [ ] Curate a small "model zoo" of additional known-working tiny ONNX fixtures (beyond
+- [x] Curate a small "model zoo" of additional known-working tiny ONNX fixtures (beyond
   `tests/models/tiny_cnn.onnx`) so adopters can self-serve compatibility checks.
+  *Done: executable fixtures in `crates/tpt-cv-dnn/tests/model_zoo.rs` (quantized
+  roundtrip + INT8 QLinearConv known-answer graphs) and a serialized
+  `quantized_conv.onnx` generator in the tools script; catalogued in
+  [`docs/model-zoo.md`](docs/model-zoo.md).*
+
 
 
 ### CI / tooling
@@ -323,3 +336,13 @@ intentional local backups — leave them alone, not a hygiene item.
   without breaking AGENTS.md's modularity rule).*
 - [x] Extend `docs/migrating-from-opencv.md` as new OpenCV-parity gaps close (bilateral
   filter, PnP, Hough transform above).
+- [x] Ensure every published crate has at least 2 runnable examples, and bring each
+  crate's `CHANGELOG.md` up to date with the Phase 5/6 API additions it had missed.
+  *Done: `tpt-cv-core/examples/color_spaces.rs` (HSV/YCbCr/Lab round trips) and
+  `tpt-cv-filter/examples/denoise_and_threshold.rs` (median + bilateral + adaptive
+  threshold pipeline) and `tpt-cv-dnn/examples/run_model.rs` (real ONNX file through
+  `Session`) added — `tpt-cv-feature`/`tpt-cv-geo` already had 2. All 5 crate
+  `CHANGELOG.md`s updated to list the modules/ops landed since their initial `[0.1.0]`
+  entry (color YCbCr/Lab; filter bilateral/median/hough/adaptive/pipeline; feature
+  optical_flow; geo pnp/recover_pose; dnn elementwise/ConvTranspose/reduce/shape-ops/
+  quantization/bridge/benchmark).
