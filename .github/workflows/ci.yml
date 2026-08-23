@@ -48,6 +48,52 @@ jobs:
       - name: build (real-gpu, compile-check only)
         run: cargo build -p tpt-cv-dnn --features real-gpu
 
+  docs:
+    name: docs (warning-free)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      # AGENTS.md mandates warning-free `cargo doc`; this job enforces it.
+      - name: doc (workspace, deny warnings)
+        run: cargo doc --no-deps --workspace -- -D warnings
+
+  msrv:
+    name: MSRV (1.85.0)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned MSRV toolchain
+        uses: dtolnay/rust-toolchain@1.85.0
+      - uses: Swatinem/rust-cache@v2
+
+      # Catches MSRV regressions on stable-only code paths.
+      - name: check (workspace)
+        run: cargo check --workspace --all-targets
+
+  publish-dry-run:
+    name: publish --dry-run
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      # Validates crates.io metadata (README rendering, license files,
+      # missing fields) ahead of the actual publish day. Demo crates are
+      # `publish = false` and are skipped automatically.
+      - name: publish dry-run (published crates)
+        run: |-
+          cargo publish --dry-run -p tpt-cv-core
+          cargo publish --dry-run -p tpt-cv-filter
+          cargo publish --dry-run -p tpt-cv-feature
+          cargo publish --dry-run -p tpt-cv-geo
+          cargo publish --dry-run -p tpt-cv-dnn
+
   deny:
     name: cargo-deny
     runs-on: ubuntu-latest

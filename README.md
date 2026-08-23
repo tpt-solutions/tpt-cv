@@ -1,5 +1,10 @@
 # tpt-cv
 
+[![CI](https://github.com/tpt-solutions/tpt-cv/actions/workflows/ci.yml/badge.svg)](https://github.com/tpt-solutions/tpt-cv/actions/workflows/ci.yml)
+[![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
+[![docs.rs](https://docs.rs/tpt-cv-core/badge.svg)](https://docs.rs/tpt-cv-core)
+[![MSRV: 1.85.0](https://img.shields.io/badge/MSRV-1.85.0-orange.svg)](rust-toolchain.toml)
+
 A pure-Rust, modular, zero-copy computer vision framework.
 
 `tpt-cv` is a ground-up, clean-room rewrite of core computer vision paradigms. It is a
@@ -44,6 +49,9 @@ devices. `tpt-cv` is memory-safe, permissively licensed, and universally deploya
 - [`defect-inspector`](demos/defect-inspector) — high-throughput edge defect
   inspector over a simulated industrial image stream, with structured CSV/JSON
   logging and a sustained-throughput benchmark.
+- [`tpt-cv-cli`](demos/tpt-cv-cli) — command-line tool exposing the library
+  (`blur`/`edges`/`morph`/`features`/`warp`/`infer`) over PNG/JPEG files, so
+  `tpt-cv` is usable without writing Rust.
 
 ## Quick start
 

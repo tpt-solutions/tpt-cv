@@ -183,3 +183,92 @@ concrete follow-ups from that review.
    fuzz targets as a continuous no-panic regression gate (`.github/workflows/ci.yml`).
 - [x] Bring `CHANGELOG.md`'s `[Unreleased]` section up to date with the actual Phases
    0-4 work completed.
+
+## Phase 6 — Capability Expansion, Innovation & Adoption (2026-08 platform review)
+
+A follow-up platform review (bugs/gaps, innovation, usability/automation, adoption) found
+no new correctness bugs beyond a git hygiene item, but identified concrete capability gaps
+and adoption/DX work beyond what Phase 5 covered. Stray `history/*.md` backup files are
+intentional local backups — leave them alone, not a hygiene item.
+
+### Hygiene
+- [ ] `defects.csv`/`defects.json` (leftover `demos/defect-inspector` output run from the
+  repo root) are committed to git — `git rm` them and add `/defects.csv`, `/defects.json`
+  to `.gitignore`.
+- [ ] Independently re-verify the Phase 5 security hardening (it was authored and verified
+  by the same review pass that found the issues): confirm `ByteRepr` in
+  `crates/tpt-cv-core/src/image.rs` actually restricts `as_bytes` to `u8` only, and confirm
+  `validate_shape`/`MAX_TENSOR_*` caps are invoked at every allocation site in
+  `crates/tpt-cv-dnn/src/{graph,ops,tensor}.rs` (initializers, `node_shapes`, each
+  operator's `infer`), not just some.
+
+### `tpt-cv-dnn` — ONNX operator coverage (highest-value gap; blocks most real exported models)
+- [ ] Standalone elementwise ops: `Add`/`Sub`/`Mul`/`Div`/`Clip`/`Min`/`Max` (currently only
+  fused internally).
+- [ ] `ConvTranspose` (segmentation/decoder upsampling).
+- [ ] Reduction ops as standalone nodes: `ReduceMean`/`ReduceSum`/`GlobalAveragePool`.
+- [ ] Shape/tensor-manipulation ops: `Gather`, `Squeeze`/`Unsqueeze`, `Flatten`, `Split`,
+  `Cast`, `Shape`.
+- [ ] Quantization: `QLinearConv`, `DequantizeLinear`/`QuantizeLinear` (INT8 model support).
+- [ ] Update `docs/onnx-opset-gaps.md` as each lands; once elementwise + `ConvTranspose` are
+  in, attempt a first real parity run against a YOLO-tiny/MobileNet-SSD-class model.
+
+### `tpt-cv-geo`
+- [ ] PnP solver (`solvePnP` equivalent — EPnP or iterative refinement) using the existing
+  pinhole camera model + homography/epipolar machinery.
+
+### `tpt-cv-filter`
+- [ ] Bilateral filter.
+- [ ] Median filter.
+- [ ] Hough transform (line + circle detection).
+- [ ] Adaptive thresholding as a public op.
+
+### `tpt-cv-feature`
+- [ ] (Stretch) Optical flow (Lucas-Kanade).
+- [ ] (Stretch) Pose-from-matches convenience wrapper over `tpt-cv-geo`'s epipolar code.
+
+### `tpt-cv-core`
+- [ ] (Stretch) Lab/YCbCr/CMYK color conversions.
+
+### Innovative additions
+- [ ] Design a declarative zero-copy pipeline abstraction (chain grayscale → blur → edge →
+  contour → warp etc. with automatic scratch-buffer reuse) — formalizes the pattern both
+  demos currently hand-rolled, per `ARCHITECTURE.md`'s "Pipeline convention".
+- [ ] Curate a small "model zoo" of additional known-working tiny ONNX fixtures (beyond
+  `tests/models/tiny_cnn.onnx`) so adopters can self-serve compatibility checks.
+
+### CI / tooling
+- [ ] Add a `cargo doc --no-deps --workspace` CI job (warning-free docs is mandated by
+  `AGENTS.md` but currently unenforced by automation).
+- [ ] Pin CI to the MSRV (`rust-version = "1.85.0"`) in addition to `stable`, so an MSRV
+  regression is caught.
+- [ ] Add an actual WASM demo build (`trunk build` for `document-scanner-wasm`), not just
+  `cargo build --target wasm32-unknown-unknown --workspace`.
+- [ ] Track benchmarks in CI (migrate hand-rolled `Instant`-based `benches/` to Criterion +
+  a regression-tracking action), or explicitly decide this is out of scope.
+- [ ] Add a manual-dispatch `cargo publish --dry-run` workflow so crates.io metadata is
+  validated ahead of the actual (externally blocked) publish day.
+
+### Community / discoverability
+- [ ] Add `CODE_OF_CONDUCT.md` and `.github/ISSUE_TEMPLATE/` (structured templates to match
+  `CONTRIBUTING.md`'s issues-only prose expectations).
+- [ ] Add a `README.md` to `demos/defect-inspector` (currently has none).
+- [ ] Add `demos/tpt-cv-cli` to the top-level README's "Demos" section (currently
+  undiscoverable there despite being a real, useful workspace member).
+- [ ] Add CI/license/docs.rs badges to the top-level README.
+
+### Adoption
+- [ ] Add a README comparison table vs. `image`/`imageproc` (the actual pure-Rust
+  alternatives a Rust developer evaluates first), distinct from the existing OpenCV
+  comparison.
+- [ ] Ship a `cargo generate` starter template (or documented clone-and-rename recipe) for
+  a minimal new tpt-cv project.
+- [ ] Add a GitHub Pages deploy workflow for `document-scanner-wasm` — not blocked on the
+  manual live-camera milestone, can ship independently as "try it now, no install".
+- [ ] Add screenshots/GIFs to the README and demo READMEs (repo currently has zero image
+  assets anywhere).
+- [ ] Add more examples per crate: an ORB *matching* example (today only detection),
+  a calibration/RANSAC example for `tpt-cv-geo`, and a workspace-level
+  `examples/pipeline_full.rs` chaining core→filter→geo as a full multi-crate pipeline demo.
+- [ ] Extend `docs/migrating-from-opencv.md` as new OpenCV-parity gaps close (bilateral
+  filter, PnP, Hough transform above).

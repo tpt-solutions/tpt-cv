@@ -35,11 +35,16 @@
 
 extern crate alloc;
 
+pub mod adaptive;
+pub mod bilateral;
 #[cfg(feature = "alloc")]
 pub mod contour;
 pub mod conv;
 #[cfg(feature = "alloc")]
 pub mod edge;
 pub mod gradient;
+#[cfg(feature = "alloc")]
+pub mod hough;
+pub mod median;
 pub mod morphology;
 pub mod simd;

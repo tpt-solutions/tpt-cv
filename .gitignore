@@ -39,3 +39,6 @@ Thumbs.db
 # Demo output (defect-inspector logs, etc.)
 /demos/*/output/
 *.log
+/defects.csv
+/defects.json
+test_filter.log
