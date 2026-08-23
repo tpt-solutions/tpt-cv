@@ -41,6 +41,11 @@ conventions — but the algorithm-level equivalents are here.
 | OpenCV | `tpt-cv` |
 |--------|----------|
 | `cv::GaussianBlur` | `filter::conv::gaussian_blur` (build kernel with `filter::conv::gaussian_kernel`) |
+| `cv::bilateralFilter` | `filter::bilateral_filter` (edge-preserving; bounded `MAX_RADIUS`) |
+| `cv::medianBlur` | `filter::median_filter` |
+| `cv::adaptiveThreshold` | `filter::adaptive_threshold` (mean-based, radius + offset `c`) |
+| `cv::HoughLines` | `filter::hough::hough_lines` |
+| `cv::HoughCircles` | `filter::hough::hough_circles` |
 | `cv::sepFilter2D` / separable conv | `filter::conv::convolve_separable` (`convolve_x` + `convolve_y`) |
 | `cv::Sobel` | `filter::gradient::sobel` / `sobel_x` / `sobel_y` |
 | `cv::Scharr` | `filter::gradient::scharr` |
@@ -61,6 +66,9 @@ conventions — but the algorithm-level equivalents are here.
 | `cv::findHomography` (RANSAC) | `geo::homography::estimate_homography_from_points` |
 | `cv::warpPerspective` | `geo::warp::warp_perspective` / `warp_perspective_roi` |
 | document flatten (quad→rect) | `geo::warp::homography_quad_to_rect` |
+| `cv::solvePnP` / `solvePnPDLT` | `geo::pnp::solve_pnp` (DLT + Gauss–Newton refinement) / `solve_pnp_dlt` |
+| `cv::reprojectImageTo3D`-style checks | `geo::pnp::reprojection_error` |
+
 | `cv::calibrateCamera` | `geo::calibrate::calibrate` (with `CalibView`s) |
 | `cv::undistort` / `initUndistortMap` | `geo::camera::PinholeCamera` + `Distortion` (forward `distort`; inverse via sampling) |
 | `cv::findFundamentalMat` | `geo::epipolar::estimate_fundamental_8point` / `estimate_fundamental_ransac` |

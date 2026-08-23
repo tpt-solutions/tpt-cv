@@ -243,6 +243,153 @@ pub fn yuv_to_rgb<T: Sample>(img: &mut ImageMut<'_, T, 3>) {
     }
 }
 
+/// YCbCr (BT.601, studio-swing normalized) from a unit `(r, g, b)` triplet;
+/// `y` is in `[0, 1]`, `cb`/`cr` are centered in `[0, 1]` around `0.5`.
+#[inline]
+pub fn ycbcr_unit(r: f32, g: f32, b: f32) -> (f32, f32, f32) {
+    let y = 0.299 * r + 0.587 * g + 0.114 * b;
+    let cb = 0.5 - 0.168_736 * r - 0.331_264 * g + 0.5 * b;
+    let cr = 0.5 + 0.5 * r - 0.418_688 * g - 0.081_312 * b;
+    (y, cb, cr)
+}
+
+/// RGB from a unit `(y, cb, cr)` triplet.
+#[inline]
+pub fn rgb_from_ycbcr_unit(y: f32, cb: f32, cr: f32) -> (f32, f32, f32) {
+    let cb = cb - 0.5;
+    let cr = cr - 0.5;
+    (
+        y + 1.402 * cr,
+        y - 0.344_136 * cb - 0.714_136 * cr,
+        y + 1.772 * cb,
+    )
+}
+
+/// RGB → YCbCr in place (BT.601).
+pub fn rgb_to_ycbcr<T: Sample>(img: &mut ImageMut<'_, T, 3>) {
+    let w = img.width();
+    let h = img.height();
+    for y in 0..h {
+        let row = img.row_mut(y);
+        for x in 0..w {
+            let off = x * 3;
+            let (yy, cb, cr) = ycbcr_unit(
+                row[off].to_unit(),
+                row[off + 1].to_unit(),
+                row[off + 2].to_unit(),
+            );
+            row[off] = T::from_unit(yy);
+            row[off + 1] = T::from_unit(cb);
+            row[off + 2] = T::from_unit(cr);
+        }
+    }
+}
+
+/// YCbCr → RGB in place (BT.601).
+pub fn ycbcr_to_rgb<T: Sample>(img: &mut ImageMut<'_, T, 3>) {
+    let w = img.width();
+    let h = img.height();
+    for y in 0..h {
+        let row = img.row_mut(y);
+        for x in 0..w {
+            let off = x * 3;
+            let (r, g, b) = rgb_from_ycbcr_unit(
+                row[off].to_unit(),
+                row[off + 1].to_unit(),
+                row[off + 2].to_unit(),
+            );
+            row[off] = T::from_unit(r);
+            row[off + 1] = T::from_unit(g);
+            row[off + 2] = T::from_unit(b);
+        }
+    }
+}
+
+/// CIE L\*a\*b\* (D65) from a unit `(r, g, b)` triplet.
+///
+/// Returns `(l, a, b)` scaled toward a unit cube: `l` is the standard CIE L\*
+/// divided by 100 (`[0, 1]`), while `a*`/`b*` are divided by 127 (roughly
+/// `[-1, 1]`). Use [`rgb_from_lab_unit`] to invert.
+#[inline]
+pub fn lab_unit(r: f32, g: f32, b: f32) -> (f32, f32, f32) {
+    // sRGB → linear.
+    let lin = |c: f32| {
+        if c <= 0.040_45 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let (r, g, b) = (lin(r), lin(g), lin(b));
+
+    // Linear sRGB → XYZ (D65).
+    let x = 0.412_456_4 * r + 0.357_576_1 * g + 0.180_437_5 * b;
+    let y = 0.212_672_9 * r + 0.715_152_2 * g + 0.072_175_0 * b;
+    let z = 0.019_333_9 * r + 0.119_192 * g + 0.950_304_1 * b;
+
+    // Normalize by the D65 white point.
+    const WX: f32 = 0.950_47;
+    const WZ: f32 = 1.088_83;
+    let f = |t: f32| {
+        if t > 216.0 / 24_389.0 {
+            t.powf(1.0 / 3.0)
+        } else {
+            (24_389.0 / 27.0 * t + 16.0) / 116.0
+        }
+    };
+    let fx = f(x / WX);
+    let fy = f(y);
+    let fz = f(z / WZ);
+
+    let l = 116.0 * fy - 16.0;
+    let a = 500.0 * (fx - fy);
+    let bb = 200.0 * (fy - fz);
+    (l / 100.0, a / 127.0, bb / 127.0)
+}
+
+/// Unit RGB from [`lab_unit`] output `(l, a, b)`.
+#[inline]
+pub fn rgb_from_lab_unit(l: f32, a: f32, b: f32) -> (f32, f32, f32) {
+    let l = l * 100.0;
+    let a = a * 127.0;
+    let b = b * 127.0;
+
+    let fy = (l + 16.0) / 116.0;
+    let fx = fy + a / 500.0;
+    let fz = fy - b / 200.0;
+    const EPS: f32 = 216.0 / 24_389.0;
+    const KAPA: f32 = 24_389.0 / 27.0;
+    let finv = |t: f32| {
+        let t3 = t * t * t;
+        if t3 > EPS {
+            t3
+        } else {
+            (116.0 * t - 16.0) / KAPA
+        }
+    };
+
+    let x = finv(fx) * 0.950_47;
+    let y = finv(fy);
+    let z = finv(fz) * 1.088_83;
+
+    // XYZ → linear sRGB.
+    let rl = 3.240_454_2 * x - 1.537_138_5 * y - 0.498_531_4 * z;
+    let gl = -0.969_266 * x + 1.876_010_8 * y + 0.041_556 * z;
+
+    let bl = 0.055_643_4 * x - 0.204_025_9 * y + 1.057_225_2 * z;
+
+    // Linear → sRGB, clamped to [0, 1].
+    let gam = |c: f32| {
+        let c = c.clamp(0.0, 1.0);
+        if c <= 0.003_130_8 {
+            12.92 * c
+        } else {
+            1.055 * c.powf(1.0 / 2.4) - 0.055
+        }
+    };
+    (gam(rl), gam(gl), gam(bl))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -266,6 +413,62 @@ mod tests {
         bgr_to_rgb(&mut buf.as_image_mut());
         assert_eq!(buf.as_image().pixel(0, 0).channels, [10, 200, 30]);
         assert_eq!(buf.as_image().pixel(1, 0).channels, [255, 0, 128]);
+    }
+
+    #[test]
+    fn ycbcr_roundtrip_unit() {
+        for &(r, g, b) in &[
+            (0.0f32, 0.0, 0.0),
+            (1.0, 1.0, 1.0),
+            (1.0, 0.0, 0.0),
+            (0.2, 0.5, 0.8),
+        ] {
+            let (y, cb, cr) = ycbcr_unit(r, g, b);
+            let (r2, g2, b2) = rgb_from_ycbcr_unit(y, cb, cr);
+            assert!((r2 - r).abs() < 1e-4);
+            assert!((g2 - g).abs() < 1e-4);
+            assert!((b2 - b).abs() < 1e-4);
+        }
+    }
+
+    #[test]
+    fn ycbcr_in_place_roundtrip() {
+        // Roundtrip restores the original pixels within u8 quantization error.
+        let mut buf = rgb_buf(&[[200u8, 200, 200], [10, 200, 30]]);
+        rgb_to_ycbcr(&mut buf.as_image_mut());
+        ycbcr_to_rgb(&mut buf.as_image_mut());
+        for x in 0..2usize {
+            for c in 0..3usize {
+                let orig = [[200u8, 200, 200], [10, 200, 30]][x][c];
+                let got = buf.as_image().pixel(x, 0).channels[c];
+                assert!(
+                    (i16::from(got) - i16::from(orig)).abs() <= 2,
+                    "pixel {x} ch {c}: {got} vs {orig}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn lab_known_values_and_roundtrip() {
+        // Pure white is L*=100 → l=1; a/b ≈ 0.
+        let (l, a, b) = lab_unit(1.0, 1.0, 1.0);
+        assert!((l - 1.0).abs() < 1e-3, "l={l}");
+        assert!(a.abs() < 5.0 / 127.0 && b.abs() < 5.0 / 127.0);
+
+        // Roundtrip over a spread of colors.
+        for &(r, g, b) in &[
+            (0.1f32, 0.6, 0.9),
+            (0.9, 0.3, 0.2),
+            (0.5, 0.5, 0.5),
+            (0.05, 0.05, 0.4),
+        ] {
+            let (l, a, bb) = lab_unit(r, g, b);
+            let (r2, g2, b2) = rgb_from_lab_unit(l, a, bb);
+            assert!((r2 - r).abs() < 1e-3, "r {r} -> {r2}");
+            assert!((g2 - g).abs() < 1e-3, "g {g} -> {g2}");
+            assert!((b2 - b).abs() < 1e-3, "b {b} -> {b2}");
+        }
     }
 
     #[test]

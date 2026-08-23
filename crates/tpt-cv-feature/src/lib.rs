@@ -42,11 +42,14 @@ impl Point {
 pub mod fast;
 #[cfg(feature = "alloc")]
 pub mod matcher;
+pub mod optical_flow;
 pub mod orb;
 
 #[cfg(feature = "alloc")]
 pub use fast::{fast_corners, fast_corners_with_scores};
 #[cfg(feature = "alloc")]
 pub use matcher::LshMatcher;
+#[cfg(feature = "alloc")]
+pub use optical_flow::{track_points, TrackResult};
 #[cfg(feature = "alloc")]
 pub use orb::{hamming_distance, match_descriptors, orb_detect_and_compute, orb_match, KeyPoint};

@@ -319,12 +319,179 @@ fn mat3_det(m: &Mat3) -> f32 {
         + m[2] * (m[3] * m[7] - m[4] * m[6])
 }
 
+/// Triangulate a normalized-coordinate correspondence into camera-1 frame for
+/// a candidate pose `(R, t)`, via least squares on the two projection
+/// equations. Returns `None` if the normal equations are singular.
+fn triangulate_normalized(r: &Mat3, t: &Vec3, x1: &[f32; 2], x2: &[f32; 2]) -> Option<Vec3> {
+    let (u1, v1) = (x1[0], x1[1]);
+    let (u2, v2) = (x2[0], x2[1]);
+
+    // Build the 4×3 system A X = c from both projection constraints.
+    // Camera-1 rows: X - u1 Z = 0 and Y - v1 Z = 0.
+    // Camera-2 rows come from x2 × (R X + t) = 0.
+    let mut ata = [0.0f32; 9];
+    let mut atb = [0.0f32; 3];
+    let mut add_row = |s0: f32, s1: f32, s2: f32, rhs: f32| {
+        let coef = [
+            s0 * r[0] + s1 * r[3] + s2 * r[6],
+            s0 * r[1] + s1 * r[4] + s2 * r[7],
+            s0 * r[2] + s1 * r[5] + s2 * r[8],
+        ];
+        for i in 0..3 {
+            for j in 0..3 {
+                ata[i * 3 + j] += coef[i] * coef[j];
+            }
+            atb[i] += coef[i] * rhs;
+        }
+    };
+
+    add_row(1.0, 0.0, -u1, 0.0);
+    add_row(0.0, 1.0, -v1, 0.0);
+    add_row(
+        -r[3] + v2 * r[6],
+        -r[4] + v2 * r[7],
+        -r[5] + v2 * r[8],
+        -(v2 * t[2] - t[1]),
+    );
+    add_row(
+        r[0] - u2 * r[6],
+        r[1] - u2 * r[7],
+        r[2] - u2 * r[8],
+        -(t[0] - u2 * t[2]),
+    );
+
+    let inv = mat3_inverse(&ata)?;
+    Some([
+        inv[0] * atb[0] + inv[1] * atb[1] + inv[2] * atb[2],
+        inv[3] * atb[0] + inv[4] * atb[1] + inv[5] * atb[2],
+        inv[6] * atb[0] + inv[7] * atb[1] + inv[8] * atb[2],
+    ])
+}
+
+/// Recover the relative camera pose `(R, t)` from point matches between two
+/// views sharing the same intrinsics `K` — the `cv::recoverPose` equivalent.
+///
+/// Runs the essential-matrix estimation, decomposes it into its four candidate
+/// poses, and picks the candidate in front of which most triangulated points
+/// lie (the cheirality test). Returns the rotation, the unit translation
+/// direction from camera 1 to camera 2, and the indices of correspondences
+/// that are consistent with the recovered pose (positive depths in both
+/// cameras). Returns `None` on degenerate input (< 8 points or singular
+/// systems).
+pub fn recover_pose_from_matches(
+    p1: &[[f32; 2]],
+    p2: &[[f32; 2]],
+    k: &Mat3,
+) -> Option<(Mat3, Vec3, Vec<usize>)> {
+    let e = estimate_essential_8point(p1, p2, k, k)?;
+    // Decompose with a *single* SVD pass. Calling `decompose_essential` here
+    // would run a second SVD on the rank-projected matrix, whose exactly
+    // repeated singular values (1, 1, 0) make the eigensolver's individual
+    // singular vectors ill-conditioned; one pass keeps the null-space
+    // direction (the translation) accurate.
+    let (mut u, _s, mut v) = svd_3x3(&e);
+    if mat3_det(&u) < 0.0 {
+        u[2] = -u[2];
+        u[5] = -u[5];
+        u[8] = -u[8];
+    }
+    if mat3_det(&v) < 0.0 {
+        v[2] = -v[2];
+        v[5] = -v[5];
+        v[8] = -v[8];
+    }
+    let w = [0.0f32, -1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
+    let wt = mat3_transpose(&w);
+    let uwv = mat3_mul(&mat3_mul(&u, &w), &mat3_transpose(&v));
+    let uwtv = mat3_mul(&mat3_mul(&u, &wt), &mat3_transpose(&v));
+    let t = [u[2], u[5], u[8]];
+    let candidates = [
+        (uwv, t),
+        (uwv, [-t[0], -t[1], -t[2]]),
+        (uwtv, t),
+        (uwtv, [-t[0], -t[1], -t[2]]),
+    ];
+
+    // Normalized image coordinates for triangulation.
+    let k_inv = mat3_inverse(k)?;
+    let norm = |p: &[f32; 2]| -> [f32; 2] {
+        let x = mat3_vec(&k_inv, &[p[0], p[1], 1.0]);
+        [x[0] / x[2], x[1] / x[2]]
+    };
+    let n1: Vec<[f32; 2]> = p1.iter().map(norm).collect();
+    let n2: Vec<[f32; 2]> = p2.iter().map(norm).collect();
+
+    let mut best: Option<(usize, i32)> = None;
+    for (ci, (r, t)) in candidates.iter().enumerate() {
+        let mut votes = 0i32;
+        for i in 0..n1.len() {
+            if let Some(x) = triangulate_normalized(r, t, &n1[i], &n2[i]) {
+                // Depth in camera 1 ...
+                if x[2] > 0.0 {
+                    // ... and depth in camera 2.
+                    let z2 = r[6] * x[0] + r[7] * x[1] + r[8] * x[2] + t[2];
+                    if z2 > 0.0 {
+                        votes += 1;
+                    }
+                }
+            }
+        }
+        if best.is_none_or(|(_, bv)| votes > bv) {
+            best = Some((ci, votes));
+        }
+    }
+
+    let (ci, _votes) = best?;
+    let (r, t) = candidates[ci];
+
+    // Report the matches that are physically consistent with the pose.
+    let mut inliers = Vec::new();
+    for i in 0..n1.len() {
+        if let Some(x) = triangulate_normalized(&r, &t, &n1[i], &n2[i]) {
+            let z2 = r[6] * x[0] + r[7] * x[1] + r[8] * x[2] + t[2];
+            if x[2] > 0.0 && z2 > 0.0 {
+                inliers.push(i);
+            }
+        }
+    }
+    Some((r, t, inliers))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn make_k(fx: f32, fy: f32, cx: f32, cy: f32) -> Mat3 {
         [fx, 0.0, cx, 0.0, fy, cy, 0.0, 0.0, 1.0]
+    }
+
+    #[test]
+    fn recover_pose_pure_translation() {
+        // Camera 1 at origin; camera 2 translated along +x by 60.
+        let k = make_k(500.0, 500.0, 320.0, 240.0);
+        let mut pts1 = Vec::new();
+        let mut pts2 = Vec::new();
+        let mut rng = Lcg::new(777);
+        for _ in 0..30 {
+            let x = (rng.range(600) as f32) - 300.0;
+            let y = (rng.range(400) as f32) - 200.0;
+            let z = 300.0 + (rng.range(300) as f32);
+            pts1.push([k[0] * (x / z) + k[2], k[4] * (y / z) + k[5]]);
+            pts2.push([k[0] * ((x - 60.0) / z) + k[2], k[4] * (y / z) + k[5]]);
+        }
+        let (r, t, inliers) =
+            recover_pose_from_matches(&pts1, &pts2, &k).expect("pose recovery failed");
+        // Identity rotation.
+        for i in 0..9 {
+            let want = if i % 4 == 0 { 1.0 } else { 0.0 };
+            assert!((r[i] - want).abs() < 5e-2, "r[{i}]={}", r[i]);
+        }
+        // Translation along +x, unit length.
+        assert!(t[0].abs() > t[1].abs() && t[0].abs() > t[2].abs());
+        let tn = (t[0] * t[0] + t[1] * t[1] + t[2] * t[2]).sqrt();
+        assert!((tn - 1.0).abs() < 1e-2);
+        // All noise-free matches should pass cheirality.
+        assert_eq!(inliers.len(), pts1.len());
     }
 
     #[test]

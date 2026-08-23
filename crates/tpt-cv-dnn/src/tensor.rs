@@ -73,12 +73,13 @@ impl DataType {
     /// Number of bytes per element in the serialized ONNX `raw_data` form.
     pub fn elem_bytes(&self) -> usize {
         match self {
-            DataType::Float | DataType::Int32 | DataType::Uint8 | DataType::Int8 => 4,
+            DataType::Float | DataType::Int32 => 4,
             DataType::Double | DataType::Int64 => 8,
             DataType::Int16 | DataType::Float16 | DataType::BFloat16 => 2,
-            DataType::Bool => 1,
+            DataType::Int8 | DataType::Uint8 | DataType::Bool => 1,
         }
     }
+
 }
 
 /// Hard upper bound on tensor rank accepted by the runtime. Real inference

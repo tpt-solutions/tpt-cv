@@ -53,6 +53,26 @@ devices. `tpt-cv` is memory-safe, permissively licensed, and universally deploya
   (`blur`/`edges`/`morph`/`features`/`warp`/`infer`) over PNG/JPEG files, so
   `tpt-cv` is usable without writing Rust.
 
+## How it compares to `image` / `imageproc`
+
+For pure-Rust image handling, most Rust developers reach for the `image` +
+`imageproc` pair first. They are excellent — and complementary to `tpt-cv`:
+
+| | `tpt-cv` | `image` + `imageproc` |
+|---|---|---|
+| **Focus** | Real-time CV pipeline: filters, features, geometry, ONNX inference | General image I/O, codecs, and classic image-processing algorithms |
+| **Buffer model** | Zero-copy `Image<T, C>` views over `&[T]` with stride/sub-image support; caller-provided destination buffers | Owned `ImageBuffer<P, Vec<S>>`; many ops allocate their output |
+| **Generics** | Generic over sample type (`u8`/`u16`/`f32`) and channel count via const generics | Generic over pixel type `P: Pixel` |
+| **no_std / embedded** | Yes (`thumbv7em-none-eabihf` verified) | No (`std` required) |
+| **SIMD / GPU** | `portable-simd` scalar-fallback path + optional `wgpu` compute backend | Scalar only |
+| **Camera geometry** | Homography/epipolar/PnP/calibration/lens distortion | None |
+| **DNN inference** | Clean-room ONNX runtime (CPU SIMD + GPU) | None |
+| **Licensing** | MIT OR Apache-2.0, zero-GPL dependency policy enforced by `cargo-deny` | MIT |
+| **Codecs (PNG/JPEG/…)** | Not provided by design — pair with `image` (see demos) | Yes |
+
+Rule of thumb: use `image` for decoding files into buffers, then hand the raw
+samples to `tpt-cv` for analysis. The demos do exactly that.
+
 ## Quick start
 
 ```sh
@@ -116,6 +136,9 @@ deploys for the demos. See [`todo.md`](todo.md) and [`CHANGELOG.md`](CHANGELOG.m
 - [`ARCHITECTURE.md`](ARCHITECTURE.md) — internal design and DNN pipeline.
 - [`docs/migrating-from-opencv.md`](docs/migrating-from-opencv.md) — `cv::` → `tpt-cv`
   function mappings.
+- [`docs/starter-template.md`](docs/starter-template.md) — bootstrap a minimal new
+  project on top of `tpt-cv`.
+
 - [`docs/adr/0001-spec-clarifications.md`](docs/adr/0001-spec-clarifications.md) — the
   four `spec.txt` clarifications (no `spark`, clean-room ONNX, peripheral deps in demos
   only, simulated camera feed for MVP2).

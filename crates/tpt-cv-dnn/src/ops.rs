@@ -7,7 +7,8 @@
 
 use crate::error::{DnnError, Result};
 use crate::onnx::Attribute;
-use crate::tensor::{validate_shape, Tensor};
+use crate::tensor::{validate_shape, DataType, Tensor};
+
 use alloc::vec::Vec;
 
 /// A single graph node's compute + shape-inference behavior.
@@ -519,14 +520,18 @@ impl Operator for ConvTranspose {
     }
 
     fn infer(&self, inputs: &[Option<Vec<usize>>]) -> Result<Vec<Vec<usize>>> {
-        let x = inputs[0].clone().ok_or(DnnError::Infer("ConvTranspose X"))?;
-        let w = inputs[1].clone().ok_or(DnnError::Infer("ConvTranspose W"))?;
+        let x = inputs[0]
+            .clone()
+            .ok_or(DnnError::Infer("ConvTranspose X"))?;
+        let w = inputs[1]
+            .clone()
+            .ok_or(DnnError::Infer("ConvTranspose W"))?;
         if x.len() != 4 || w.len() != 4 {
             return Err(DnnError::ShapeMismatch(
                 "ConvTranspose expects NCHW input and 4-D weight",
             ));
         }
-        let (n, c_in, h, win) = (x[0], x[1], x[2], x[3]);
+        let (n, _c_in, h, win) = (x[0], x[1], x[2], x[3]);
         let c_out = w[1] * self.group;
         let (k_h, k_w) = (self.kernel_shape[0], self.kernel_shape[1]);
         let (sh, sw) = (self.strides[0], self.strides[1]);
@@ -626,8 +631,7 @@ impl Operator for ConvTranspose {
                                             continue;
                                         }
                                         let wv = wd[w_base + (oc_g * k_h + ky) * k_w + kx];
-                                        let idx = ((bn * c_out + oc) * out_h + oy as usize)
-                                            * out_w
+                                        let idx = ((bn * c_out + oc) * out_h + oy as usize) * out_w
                                             + ox as usize;
                                         od[idx] += xv * wv;
                                     }
@@ -640,10 +644,10 @@ impl Operator for ConvTranspose {
         }
         if let Some(b) = bias {
             let plane = out_h * out_w;
-            for bn in 0..n {
-                for oc in 0..c_out {
-                    let bv = b[oc];
-                    let base = (bn * c_out + oc) * plane;
+            for (oc, bv) in b.iter().enumerate() {
+                let base = oc * plane;
+                for bn in 0..n {
+                    let base = base + bn * c_out * plane;
                     for o in od[base..base + plane].iter_mut() {
                         *o += bv;
                     }
@@ -653,7 +657,6 @@ impl Operator for ConvTranspose {
         Ok(())
     }
 }
-
 
 /// 2D pooling (max or average) kernel over NCHW tensors.
 pub struct Pool {
@@ -2172,8 +2175,314 @@ impl Operator for Gather {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Quantization: QuantizeLinear / DequantizeLinear / QLinearConv
+// ---------------------------------------------------------------------------
+
+/// Saturate-and-round helper shared by the quantization kernels.
+/// `qmin`/`qmax` come from the zero-point tensor's declared type
+/// (`Uint8`: 0..=255, `Int8`: -128..=127).
+fn quantize_value(v: f32, scale: f32, zp: f32, qmin: f32, qmax: f32) -> f32 {
+    if !v.is_finite() || scale <= 0.0 {
+        return zp;
+    }
+    let q = (v / scale).round_ties_even() + zp;
+    q.clamp(qmin, qmax)
+}
+
+fn saturation_range(dtype: Option<DataType>) -> (f32, f32) {
+    match dtype {
+        Some(DataType::Int8) => (-128.0, 127.0),
+        _ => (0.0, 255.0),
+    }
+}
+
+/// `QuantizeLinear` — map a float tensor to an 8-bit representation:
+/// `y = saturate(round(x / y_scale) + y_zero_point)`.
+///
+/// The runtime stores activations as `f32`, so the quantized output is kept
+/// as exact integer values in the `f32` buffer with the element type tag of
+/// the zero-point input (`Uint8` when omitted). Per-axis scales are not
+/// supported; the scale must be scalar.
+pub struct QuantizeLinear;
+
+impl Operator for QuantizeLinear {
+    fn op_type(&self) -> &'static str {
+        "QuantizeLinear"
+    }
+    fn infer(&self, inputs: &[Option<Vec<usize>>]) -> Result<Vec<Vec<usize>>> {
+        let x = inputs
+            .first()
+            .cloned()
+            .flatten()
+            .ok_or(DnnError::Infer("QuantizeLinear input"))?;
+        Ok(vec![x])
+    }
+    fn run(&self, inputs: &[&Tensor], outputs: &mut [Tensor]) -> Result<()> {
+        let x = inputs[0];
+        let scale = inputs
+            .get(1)
+            .map(|s| s.data()[0])
+            .ok_or(DnnError::ValueError("QuantizeLinear requires y_scale"))?;
+        let zt = inputs.get(2).copied();
+        let zp = zt.map(|t| t.data()[0]).unwrap_or(0.0);
+        let (qmin, qmax) = saturation_range(zt.map(|t| t.dtype()));
+        let xd = x.data();
+        let od = outputs[0].data_mut();
+        for (o, &v) in od.iter_mut().zip(xd.iter()) {
+            *o = quantize_value(v, scale, zp, qmin, qmax);
+        }
+        Ok(())
+    }
+}
+
+/// `DequantizeLinear` — the inverse mapping:
+/// `x = (y - y_zero_point) * y_scale`. Scalar scale only.
+pub struct DequantizeLinear;
+
+impl Operator for DequantizeLinear {
+    fn op_type(&self) -> &'static str {
+        "DequantizeLinear"
+    }
+    fn infer(&self, inputs: &[Option<Vec<usize>>]) -> Result<Vec<Vec<usize>>> {
+        let y = inputs
+            .first()
+            .cloned()
+            .flatten()
+            .ok_or(DnnError::Infer("DequantizeLinear input"))?;
+        Ok(vec![y])
+    }
+    fn run(&self, inputs: &[&Tensor], outputs: &mut [Tensor]) -> Result<()> {
+        let y = inputs[0];
+        let scale = inputs
+            .get(1)
+            .map(|s| s.data()[0])
+            .ok_or(DnnError::ValueError("DequantizeLinear requires y_scale"))?;
+        let zp = inputs.get(2).map(|t| t.data()[0]).unwrap_or(0.0);
+        let yd = y.data();
+        let od = outputs[0].data_mut();
+        for (o, &q) in od.iter_mut().zip(yd.iter()) {
+            *o = (q - zp) * scale;
+        }
+        Ok(())
+    }
+}
+
+/// `QLinearConv` — integer convolution on quantized tensors:
+///
+/// ```text
+/// acc = Σ ((x_q - x_zp) · (w_q - w_zp)) + bias
+/// y_q = saturate(round(acc · x_scale · w_scale / y_scale) + y_zp)
+/// ```
+///
+/// Inputs follow ONNX order: `x, x_scale, x_zero_point, w, w_scale,
+/// w_zero_point, y_scale, y_zero_point [, B]`. NCHW, 2-D kernels; explicit
+/// `pads` and dilation are supported, `group` must be 1. Like
+/// [`QuantizeLinear`], quantized values are stored exactly in the `f32`
+/// activation buffer.
+pub struct QLinearConv {
+    kernel_shape: Vec<usize>,
+    strides: Vec<usize>,
+    pads: Vec<usize>,
+    dilations: Vec<usize>,
+}
+
+impl QLinearConv {
+    /// Build a kernel from parsed attributes.
+    pub fn new(attrs: &[Attribute]) -> Result<Self> {
+        let kernel_shape = attr(attrs, "kernel_shape")
+            .map(|a| a.ints_usize())
+            .ok_or(DnnError::Unsupported("QLinearConv requires kernel_shape"))?;
+        let strides = match attr(attrs, "strides") {
+            Some(a) => a.ints_usize(),
+            None => vec![1, 1],
+        };
+        let dilations = match attr(attrs, "dilations") {
+            Some(a) => a.ints_usize(),
+            None => vec![1, 1],
+        };
+        let pads = match attr(attrs, "pads") {
+            Some(a) => a.ints_usize(),
+            None => vec![0, 0, 0, 0],
+        };
+        if kernel_shape.len() != 2 || strides.len() != 2 || dilations.len() != 2 {
+            return Err(DnnError::Unsupported(
+                "QLinearConv requires 2-D kernel_shape/strides/dilations",
+            ));
+        }
+        if kernel_shape.contains(&0) || strides.contains(&0) || dilations.contains(&0) {
+            return Err(DnnError::ValueError("QLinearConv dims must be > 0"));
+        }
+        let p = if pads.len() == 4 {
+            pads
+        } else if pads.len() == 2 {
+            vec![pads[0], pads[1], pads[0], pads[1]]
+        } else {
+            vec![0, 0, 0, 0]
+        };
+        Ok(QLinearConv {
+            kernel_shape,
+            strides,
+            pads: p,
+            dilations,
+        })
+    }
+
+    fn pad_begin(&self, dim_index: usize) -> usize {
+        self.pads[dim_index.min(self.pads.len() - 1)]
+    }
+}
+
+impl Operator for QLinearConv {
+    fn op_type(&self) -> &'static str {
+        "QLinearConv"
+    }
+    fn op_kernel_shape(&self) -> Option<(usize, usize)> {
+        Some((self.kernel_shape[0], self.kernel_shape[1]))
+    }
+    fn op_strides(&self) -> Option<(usize, usize)> {
+        Some((self.strides[0], self.strides[1]))
+    }
+    fn op_pads(&self) -> Option<usize> {
+        Some(self.pad_begin(0))
+    }
+
+    fn infer(&self, inputs: &[Option<Vec<usize>>]) -> Result<Vec<Vec<usize>>> {
+        let x = inputs
+            .first()
+            .cloned()
+            .flatten()
+            .ok_or(DnnError::Infer("QLinearConv x shape"))?;
+        let w = inputs
+            .get(3)
+            .cloned()
+            .flatten()
+            .ok_or(DnnError::Infer("QLinearConv w shape"))?;
+        if x.len() != 4 || w.len() != 4 {
+            return Err(DnnError::ShapeMismatch("QLinearConv expects rank-4 x/w"));
+        }
+        let (n, _c, h, wid) = (x[0], x[1], x[2], x[3]);
+        let c_out = w[0];
+        let k_h = self.kernel_shape[0];
+        let k_w = self.kernel_shape[1];
+        let pt = self.pad_begin(0);
+        let pl = self.pad_begin(1);
+        let out_h = (h + 2 * pt - (k_h - 1) * self.dilations[0] - 1) / self.strides[0] + 1;
+        let out_w = (wid + 2 * pl - (k_w - 1) * self.dilations[1] - 1) / self.strides[1] + 1;
+        Ok(vec![vec![n, c_out, out_h, out_w]])
+    }
+
+    fn run(&self, inputs: &[&Tensor], outputs: &mut [Tensor]) -> Result<()> {
+        qlinear_conv_run(self, inputs, outputs)
+    }
+}
+
+fn qlinear_conv_run(
+    k: &QLinearConv,
+    inputs: &[&Tensor],
+    outputs: &mut [Tensor],
+) -> Result<()> {
+    if inputs.len() < 8 {
+        return Err(DnnError::ValueError(
+            "QLinearConv needs x,x_scale,x_zp,w,w_scale,w_zp,y_scale,y_zp[,B]",
+        ));
+    }
+    let x = inputs[0];
+    let w = inputs[3];
+    let xs = inputs[1].data()[0];
+    let xzp = inputs[2].data()[0];
+    let ws = inputs[4].data()[0];
+    let wzp = inputs[5].data()[0];
+    const Y_SCALE_IDX: usize = 6;
+    const Y_ZP_IDX: usize = 7;
+    let ys = inputs[Y_SCALE_IDX].data()[0];
+    let yzp = inputs[Y_ZP_IDX].data()[0];
+    let bias = inputs.get(8).map(|t| t.data());
+    if ys <= 0.0 || xs <= 0.0 || ws <= 0.0 {
+        return Err(DnnError::ValueError("QLinearConv scales must be > 0"));
+    }
+
+    let x_shape = x.shape();
+    if x_shape.len() != 4 {
+        return Err(DnnError::ShapeMismatch("QLinearConv x must be rank 4"));
+    }
+    let n = x_shape[0];
+    let c_in = x_shape[1];
+    let h = x_shape[2];
+    let win = x_shape[3];
+    let w_shape = w.shape();
+    if w_shape.len() != 4 {
+        return Err(DnnError::ShapeMismatch("QLinearConv w must be rank 4"));
+    }
+    let c_out = w_shape[0];
+    let c_in_g = w_shape[1];
+    let kh = k.kernel_shape[0];
+    let kw = k.kernel_shape[1];
+    let expected_w = c_out * c_in_g * kh * kw;
+    if w.numel() != expected_w {
+        return Err(DnnError::ShapeMismatch("QLinearConv weight shape mismatch"));
+    }
+    if c_in_g * 1 != c_in && c_in_g != c_in {
+        return Err(DnnError::Unsupported("QLinearConv group conv"));
+    }
+    let pt = k.pad_begin(0);
+    let pl = k.pad_begin(1);
+    let out_h = outputs[0].shape()[2];
+    let out_w = outputs[0].shape()[3];
+
+    let xd = x.data();
+    let wd = w.data();
+    let od = outputs[0].data_mut();
+    let requant = xs * ws / ys;
+    let (qmin, qmax) = saturation_range(Some(inputs[Y_ZP_IDX].dtype()));
+
+
+    for bn in 0..n {
+        for oc in 0..c_out {
+            let wt_base = oc * c_in_g * kh * kw;
+            for oh in 0..out_h {
+                let sh = oh as isize * k.strides[0] as isize - pt as isize;
+                for ow in 0..out_w {
+                    let sw = ow as isize * k.strides[1] as isize - pl as isize;
+                    // Integer accumulation: exact for int8 activations/weights.
+                    let mut acc = 0i64;
+                    for ic in 0..c_in_g {
+                        for ky in 0..kh {
+                            let y = sh + ky as isize * k.dilations[0] as isize;
+                            if y < 0 || y >= h as isize {
+                                continue;
+                            }
+                            let y = y as usize;
+                            for kx in 0..kw {
+                                let xx = sw + kx as isize * k.dilations[1] as isize;
+                                if xx < 0 || xx >= win as isize {
+                                    continue;
+                                }
+                                let xx = xx as usize;
+                                let xv = xd[((bn * c_in + ic) * h + y) * win + xx];
+                                let wv = wd[wt_base + (ic * kh + ky) * kw + kx];
+                                acc += (xv as i64 - xzp as i64) * (wv as i64 - wzp as i64);
+                            }
+                        }
+                    }
+                    if let Some(b) = bias {
+                        acc += b[oc] as i64;
+                    }
+                    let scaled = acc as f32 * requant;
+                    let q = (scaled.round_ties_even() + yzp).clamp(qmin, qmax);
+                    let idx = ((bn * c_out + oc) * out_h + oh) * out_w + ow;
+                    od[idx] = q;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+
 /// Build a kernel for `op_type` from parsed attributes.
 pub fn build(op_type: &str, attrs: &[Attribute]) -> Result<alloc::boxed::Box<dyn Operator>> {
+
     let boxed: alloc::boxed::Box<dyn Operator> = match op_type {
         "Relu" => Box::new(Relu),
         "LeakyRelu" => Box::new(LeakyRelu::new(attrs)),
@@ -2212,6 +2521,11 @@ pub fn build(op_type: &str, attrs: &[Attribute]) -> Result<alloc::boxed::Box<dyn
         "Flatten" => Box::new(Flatten::new(attrs)),
         "Split" => Box::new(Split::new(attrs)),
         "Cast" => Box::new(Cast::new(attrs)?),
+        // Quantization (INT8) — CPU-only; the GPU backend falls back.
+        "QuantizeLinear" => Box::new(QuantizeLinear),
+        "DequantizeLinear" => Box::new(DequantizeLinear),
+        "QLinearConv" => Box::new(QLinearConv::new(attrs)?),
+
         _other => return Err(DnnError::Unsupported("unknown operator type")),
     };
     Ok(boxed)
@@ -2627,7 +2941,10 @@ mod tests {
         assert_eq!(shapes, vec![vec![1, 1, 3, 3]]);
         let mut outs = [Tensor::new(DataType::Float, &[1, 1, 3, 3])];
         op.run(&[&x, &w], &mut outs).unwrap();
-        assert_eq!(outs[0].data(), &[1.0, 0.0, 2.0, 0.0, 0.0, 0.0, 3.0, 0.0, 4.0]);
+        assert_eq!(
+            outs[0].data(),
+            &[1.0, 0.0, 2.0, 0.0, 0.0, 0.0, 3.0, 0.0, 4.0]
+        );
     }
 
     #[test]
@@ -2650,9 +2967,7 @@ mod tests {
         op.run(&[&x, &w], &mut outs).unwrap();
         assert_eq!(
             outs[0].data(),
-            &[
-                1.0, 0.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 3.0, 0.0, 4.0, 0.0, 0.0, 0.0, 0.0, 0.0
-            ]
+            &[1.0, 0.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 3.0, 0.0, 4.0, 0.0, 0.0, 0.0, 0.0, 0.0]
         );
     }
 
@@ -2968,4 +3283,162 @@ mod tests {
         assert_eq!(outs[0].dtype(), DataType::Int32);
         assert_eq!(outs[0].data(), &[1.0, -2.0, 3.0]);
     }
+
+    // ---- Quantization kernels ------------------------------------------------
+
+    fn scalar_tensor(v: f32) -> Tensor {
+        let mut t = Tensor::new(DataType::Float, &[1]);
+        t.data_mut()[0] = v;
+        t
+    }
+
+    #[test]
+    fn quantize_dequantize_roundtrip() {
+        let mut x = Tensor::new(DataType::Float, &[6]);
+        x.data_mut()
+
+            .copy_from_slice(&[-1.0, -0.5, 0.0, 0.25, 0.5, 1.2]);
+        let scale = scalar_tensor(0.01);
+        let step = scale.data()[0];
+        let mut zp_t = Tensor::new(DataType::Uint8, &[1]);
+
+        zp_t.data_mut()[0] = 128.0;
+
+        let q = QuantizeLinear;
+        let mut outq = [Tensor::new(DataType::Uint8, &[6])];
+        q.run(&[&x, &scale, &zp_t], &mut outq).unwrap();
+        // Quantized values are exact small integers.
+        for v in outq[0].data() {
+            assert!(*v >= 0.0 && *v <= 255.0 && v.fract() == 0.0);
+        }
+        assert_eq!(outq[0].data()[2], 128.0); // x=0 -> zp
+
+        let dq = DequantizeLinear;
+        let mut outd = [Tensor::new(DataType::Float, &[6])];
+        dq.run(&[&outq[0], &scale, &zp_t], &mut outd).unwrap();
+        for (orig, back) in x.data().iter().zip(outd[0].data()) {
+            assert!((orig - back).abs() <= step / 2.0 + 1e-6);
+        }
+
+    }
+
+    #[test]
+    fn quantize_saturates() {
+        let mut x = Tensor::new(DataType::Float, &[3]);
+        x.data_mut().copy_from_slice(&[-100.0, 0.0, 100.0]);
+
+        let scale = scalar_tensor(0.02);
+        let mut zp_t = Tensor::new(DataType::Uint8, &[1]);
+        zp_t.data_mut()[0] = 10.0;
+
+        let q = QuantizeLinear;
+        let mut outq = [Tensor::new(DataType::Uint8, &[3])];
+        q.run(&[&x, &scale, &zp_t], &mut outq).unwrap();
+        assert_eq!(outq[0].data()[0], 0.0); // saturates low
+        assert_eq!(outq[0].data()[2], 255.0); // saturates high
+    }
+
+    #[test]
+    fn qlinear_conv_matches_float_conv() {
+        fn kattr(name: &str, ints: &[i64]) -> Attribute {
+
+            Attribute {
+                name: name.to_string(),
+                i: 0,
+                f: 0.0,
+                s: String::new(),
+                ints: ints.to_vec(),
+                floats: Vec::new(),
+                tensor: None,
+            }
+        }
+
+        // Small deterministic quantized problem.
+        let mut x = Tensor::new(DataType::Uint8, &[1, 1, 4, 4]);
+        for (i, v) in x.data_mut().iter_mut().enumerate() {
+            *v = ((i * 37) % 200) as f32; // 0..199, zp=128 offsets
+        }
+        let mut w = Tensor::new(DataType::Int8, &[1, 1, 3, 3]);
+        for (i, v) in w.data_mut().iter_mut().enumerate() {
+            *v = ((i % 7) as f32) - 3.0 - 0.0; // int8 weights around zero
+        }
+        let xs = scalar_tensor(1.0 / 128.0);
+        let ws = scalar_tensor(1.0 / 64.0);
+        let ys = scalar_tensor((1.0 / 128.0) * (1.0 / 64.0) / 0.002);
+
+        let mut xzp = Tensor::new(DataType::Uint8, &[1]);
+        xzp.data_mut()[0] = 128.0;
+        let wzp = scalar_tensor(0.0);
+        let mut yzp = Tensor::new(DataType::Uint8, &[1]);
+        yzp.data_mut()[0] = 128.0;
+
+        let attrs = [
+            kattr("kernel_shape", &[3, 3]),
+            kattr("strides", &[1, 1]),
+            kattr("pads", &[1, 1, 1, 1]),
+            kattr("dilations", &[1, 1]),
+        ];
+        let op = QLinearConv::new(&attrs).unwrap();
+        let shapes = op
+            .infer(&[
+                Some(vec![1, 1, 4, 4]),
+                Some(vec![1]),
+                Some(vec![1]),
+                Some(vec![1, 1, 3, 3]),
+                Some(vec![1]),
+                Some(vec![1]),
+                Some(vec![1]),
+                Some(vec![1]),
+            ])
+            .unwrap();
+        assert_eq!(shapes[0], vec![1, 1, 4, 4]);
+
+        let mut outs = [Tensor::new(DataType::Uint8, &shapes[0])];
+        op.run(
+            &[&x, &xs, &xzp, &w, &ws, &wzp, &ys, &yzp],
+            &mut outs,
+        )
+        .unwrap();
+
+        // Independent reference: dequantize inputs by hand, convolve in f32,
+        // requantize, compare exactly (integer math must match bit-for-bit).
+        let dqx: Vec<f32> = x
+            .data()
+            .iter()
+            .map(|&v| (v - 128.0) * (1.0 / 128.0))
+            .collect();
+        let dqw: Vec<f32> =
+            w.data().iter().map(|&v| (v - 0.0) * (1.0 / 64.0)).collect();
+        let mut expected = [0f32; 16];
+        for oh in 0..4usize {
+            for ow in 0..4usize {
+                let mut acc = 0f32;
+                for ky in 0..3usize {
+                    for kx in 0..3usize {
+                        let iy = oh as isize + ky as isize - 1;
+                        let ix = ow as isize + kx as isize - 1;
+                        if iy < 0 || ix < 0 || iy >= 4 || ix >= 4 {
+                            continue;
+                        }
+                        acc += dqx[iy as usize * 4 + ix as usize]
+                            * dqw[ky * 3 + kx];
+                    }
+                }
+                expected[oh * 4 + ow] = acc;
+            }
+        }
+        // The float reference must land inside one output quantization step of
+        // the integer result (rounding differences only), and the kernel's own
+        // outputs must be exact integers.
+        let step = ys.data()[0];
+        for (o, &e) in outs[0].data().iter().zip(expected.iter()) {
+            assert!(o.fract() == 0.0, "kernel output not an integer: {o}");
+            assert!(
+                ((*o - 128.0) * step - e).abs() <= step / 2.0 + 1e-4,
+                "kernel={o} ref={e}"
+            );
+        }
+    }
 }
+
+

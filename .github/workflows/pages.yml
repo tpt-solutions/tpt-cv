@@ -1,0 +1,52 @@
+name: Pages
+
+# Deploys the document-scanner-wasm demo to GitHub Pages so it can be tried
+# in-browser without installing anything. Independent of the manual
+# live-camera milestone and of the v1.0 release.
+
+on:
+  push:
+    branches: [master, main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - name: Install trunk
+        run: cargo install --locked trunk
+      - name: Add wasm32 target
+        run: rustup target add wasm32-unknown-unknown
+      - name: Build demo
+        working-directory: demos/document-scanner-wasm
+        run: trunk build --release --public-url '/tpt-cv/'
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: demos/document-scanner-wasm/dist
+
+  deploy:
+    needs: build
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

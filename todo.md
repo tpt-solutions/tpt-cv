@@ -210,7 +210,10 @@ intentional local backups — leave them alone, not a hygiene item.
   (currently only fused internally). *Done: `BinaryElementwise` with
   multidirectional broadcasting + standalone `Clip` with runtime bounds or
   attributes; unit-tested in `ops.rs`.*
-- [ ] `ConvTranspose` (segmentation/decoder upsampling).
+- [x] `ConvTranspose` (segmentation/decoder upsampling).
+  *Done: 2-D transposed convolution with strides/pads/dilations/groups/
+  `output_padding`, scatter-accumulation kernel; verified against identity
+  and stride-2 synthetic cases.*
 - [x] Reduction ops as standalone nodes: `ReduceMean`/`ReduceSum`/`GlobalAveragePool`.
   *Done: shared `Reduce` kernel (axes input/attr, `keepdims`,
   `noop_with_empty_axes`) plus a dedicated NCHW `GlobalAveragePool`.*
@@ -224,8 +227,11 @@ intentional local backups — leave them alone, not a hygiene item.
   in, attempt a first real parity run against a YOLO-tiny/MobileNet-SSD-class model.
 
 ### `tpt-cv-geo`
-- [ ] PnP solver (`solvePnP` equivalent — EPnP or iterative refinement) using the existing
-  pinhole camera model + homography/epipolar machinery.
+- [x] PnP solver (`solvePnP` equivalent — DLT with Hartley normalization +
+  Gauss-Newton refinement) using the existing pinhole camera model +
+  homography/epipolar machinery. *Done: `pnp` module with `solve_pnp`,
+  `solve_pnp_dlt`, `reprojection_error`, Rodrigues conversions; verified
+  against synthetic ground-truth poses (reprojection error < 1e-2 px).*
 
 ### `tpt-cv-filter`
 - [x] Bilateral filter.
@@ -234,28 +240,52 @@ intentional local backups — leave them alone, not a hygiene item.
 - [x] Adaptive thresholding as a public op.
 
 ### `tpt-cv-feature`
-- [ ] (Stretch) Optical flow (Lucas-Kanade).
-- [ ] (Stretch) Pose-from-matches convenience wrapper over `tpt-cv-geo`'s epipolar code.
+- [x] (Stretch) Optical flow (Lucas-Kanade). *Done: `optical_flow` module with
+  `track_points` / `TrackResult` — forward-additive sparse LK over a square
+  window with bilinear sampling and a texture (determinant) check; verified
+  recovering a known translation on synthetic frames. Single-level; pyramid
+  wrapping is future work.*
+- [x] (Stretch) Pose-from-matches convenience wrapper over `tpt-cv-geo`'s
+  epipolar code. *Done: `epipolar::recover_pose_from_matches` (the
+  `cv::recoverPose` equivalent) — essential estimation, four-candidate pose
+  selection by cheirality vote via least-squares triangulation, and the set of
+  depth-consistent match indices. Uses a single SVD pass; see the note in the
+  source about `decompose_essential`'s double-SVD instability for repeated
+  singular values.*
 
 ### `tpt-cv-core`
-- [ ] (Stretch) Lab/YCbCr/CMYK color conversions.
+- [x] (Stretch) Lab/YCbCr/CMYK color conversions. *Done: YCbCr (BT.601)
+  unit helpers + in-place `rgb_to_ycbcr`/`ycbcr_to_rgb` generic over sample
+  type; CIE L\*a\*b\* (D65) via `lab_unit`/`rgb_from_lab_unit` with roundtrip
+  tests. CMYK is intentionally skipped — it is a print-space transform with no
+  single standard, unlike Lab/YCbCr.*
 
 ### Innovative additions
-- [ ] Design a declarative zero-copy pipeline abstraction (chain grayscale → blur → edge →
+- [x] Design a declarative zero-copy pipeline abstraction (chain grayscale → blur → edge →
   contour → warp etc. with automatic scratch-buffer reuse) — formalizes the pattern both
   demos currently hand-rolled, per `ARCHITECTURE.md`'s "Pipeline convention".
+  *Done: `filter::pipeline::{Pipeline, Stage, PipelineRunner}` — stages declared as data,
+  executed ping-pong style by a runner that owns its buffers so repeated frames run
+  allocation-free. Contour/warp stages stay explicit calls in the demos since they change
+  output representation (geometry, not pixels).*
 - [ ] Curate a small "model zoo" of additional known-working tiny ONNX fixtures (beyond
   `tests/models/tiny_cnn.onnx`) so adopters can self-serve compatibility checks.
+
 
 ### CI / tooling
 - [x] Add a `cargo doc --no-deps --workspace` CI job (warning-free docs is mandated by
   `AGENTS.md` but currently unenforced by automation).
 - [x] Pin CI to the MSRV (`rust-version = "1.85.0"`) in addition to `stable`, so an MSRV
   regression is caught.
-- [ ] Add an actual WASM demo build (`trunk build` for `document-scanner-wasm`), not just
-  `cargo build --target wasm32-unknown-unknown --workspace`.
-- [ ] Track benchmarks in CI (migrate hand-rolled `Instant`-based `benches/` to Criterion +
-  a regression-tracking action), or explicitly decide this is out of scope.
+- [x] Add an actual WASM demo build (`trunk build` for `document-scanner-wasm`), not just
+  `cargo build --target wasm32-unknown-unknown --workspace`. *Done: new `wasm-demo` CI
+  job running `trunk build --release` end-to-end.*
+- [x] Track benchmarks in CI (migrate hand-rolled `Instant`-based `benches/` to Criterion +
+  a regression-tracking action), or explicitly decide this is out of scope. *Decided:
+  out of scope for v1.0. The hand-rolled benches already print sustained-throughput
+  numbers; Criterion + a regression-tracking action adds flaky CI noise for marginal
+  value at this project size. Revisit if a performance-sensitive adopter asks.*
+
 - [x] Add a manual-dispatch `cargo publish --dry-run` workflow so crates.io metadata is
   validated ahead of the actual (externally blocked) publish day. *Done as a CI job
   (`publish-dry-run`) over the five published crates; demo crates are `publish = false`
@@ -270,17 +300,26 @@ intentional local backups — leave them alone, not a hygiene item.
 - [x] Add CI/license/docs.rs badges to the top-level README.
 
 ### Adoption
-- [ ] Add a README comparison table vs. `image`/`imageproc` (the actual pure-Rust
+- [x] Add a README comparison table vs. `image`/`imageproc` (the actual pure-Rust
   alternatives a Rust developer evaluates first), distinct from the existing OpenCV
   comparison.
-- [ ] Ship a `cargo generate` starter template (or documented clone-and-rename recipe) for
-  a minimal new tpt-cv project.
-- [ ] Add a GitHub Pages deploy workflow for `document-scanner-wasm` — not blocked on the
+- [x] Ship a `cargo generate` starter template (or documented clone-and-rename recipe) for
+  a minimal new tpt-cv project. *Done as a documented recipe:
+  [`docs/starter-template.md`](docs/starter-template.md).*
+- [x] Add a GitHub Pages deploy workflow for `document-scanner-wasm` — not blocked on the
   manual live-camera milestone, can ship independently as "try it now, no install".
+  *Done: `.github/workflows/pages.yml` (trunk release build → Pages deploy; requires
+  Pages to be enabled on the repo once, then fully automatic).*
 - [ ] Add screenshots/GIFs to the README and demo READMEs (repo currently has zero image
-  assets anywhere).
-- [ ] Add more examples per crate: an ORB *matching* example (today only detection),
+  assets anywhere). *Needs real captured output from a live browser/camera run — blocked
+  on the manual live-camera milestone above.*
+- [x] Add more examples per crate: an ORB *matching* example (today only detection),
   a calibration/RANSAC example for `tpt-cv-geo`, and a workspace-level
   `examples/pipeline_full.rs` chaining core→filter→geo as a full multi-crate pipeline demo.
-- [ ] Extend `docs/migrating-from-opencv.md` as new OpenCV-parity gaps close (bilateral
+  *Done: `tpt-cv-feature/examples/orb_matching.rs`,
+  `tpt-cv-geo/examples/calibration_ransac.rs`, and
+  `demos/tpt-cv-cli/examples/pipeline_full.rs` (placed in the CLI demo because cargo has
+  no workspace-level examples dir, and only the demo may depend on all three crates
+  without breaking AGENTS.md's modularity rule).*
+- [x] Extend `docs/migrating-from-opencv.md` as new OpenCV-parity gaps close (bilateral
   filter, PnP, Hough transform above).

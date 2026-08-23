@@ -114,3 +114,22 @@ jobs:
         run: cargo fuzz run onnx_parser -- -max_total_time=60 -timeout=20
       - name: Fuzz onnx_session (no-panic gate, 60s)
         run: cargo fuzz run onnx_session -- -max_total_time=60 -timeout=20
+
+  # Real end-to-end web build of MVP1 with trunk (not just a raw wasm32
+  # library check), so index.html/asset wiring cannot bit-rot.
+  wasm-demo:
+    name: WASM demo (trunk build)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - name: Install trunk
+        run: cargo install --locked trunk
+      - name: trunk build (document-scanner-wasm)
+        working-directory: demos/document-scanner-wasm
+        run: trunk build --release
+

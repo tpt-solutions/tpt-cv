@@ -49,4 +49,6 @@ pub mod gradient;
 pub mod hough;
 pub mod median;
 pub mod morphology;
+#[cfg(feature = "alloc")]
+pub mod pipeline;
 pub mod simd;

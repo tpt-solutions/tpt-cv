@@ -292,6 +292,11 @@ fn parse_tensor_proto(mut r: Reader<'_>) -> Result<TensorProto> {
     let mut dims: Vec<usize> = Vec::new();
     let mut data_type = DataType::Float;
     let mut raw: Vec<f32> = Vec::new();
+    // `raw_data` bytes are buffered and decoded once after the walk, because
+    // the element width depends on `data_type` (field 2), which protobuf does
+    // not guarantee comes before `raw_data` (field 9) on the wire.
+    let mut raw_bytes: Vec<u8> = Vec::new();
+
     while !r.eof() {
         let (field, wire) = r.read_tag()?;
         let value = r.read_value(wire)?;
@@ -329,16 +334,14 @@ fn parse_tensor_proto(mut r: Reader<'_>) -> Result<TensorProto> {
             }
             // ONNX `TensorProto`: `name = 8`, `raw_data = 9`.
             (8, FieldValue::Bytes(b)) => name = utf8(b)?.to_string(),
-            (9, FieldValue::Bytes(b)) => {
-                let mut sub = Reader::new(b);
-                while !sub.eof() {
-                    let bits = sub.read_fixed32()?;
-                    raw.push(f32::from_bits(bits));
-                }
-            }
+            (9, FieldValue::Bytes(b)) => raw_bytes.extend_from_slice(b),
             _ => {}
         }
     }
+    if !raw_bytes.is_empty() {
+        decode_raw(&data_type, &raw_bytes, &mut raw)?;
+    }
+
     Ok(TensorProto {
         name,
         dims,
@@ -346,6 +349,75 @@ fn parse_tensor_proto(mut r: Reader<'_>) -> Result<TensorProto> {
         raw,
     })
 }
+
+/// Decode little-endian `raw_data` bytes into the runtime's `f32`
+/// representation, honoring the declared element type. Quantized/integer
+/// payloads are widened exactly; `Float16` is converted via manual
+/// half-precision bit decoding (no external dependency).
+fn decode_raw(dtype: &DataType, bytes: &[u8], out: &mut Vec<f32>) -> Result<()> {
+    let le_u16 = |b: &[u8]| u16::from_le_bytes([b[0], b[1]]);
+    let le_i32 = |b: &[u8]| i32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+    match dtype {
+        DataType::Float => {
+            for c in bytes.chunks_exact(4) {
+                out.push(f32::from_le_bytes([c[0], c[1], c[2], c[3]]));
+            }
+        }
+        DataType::Double => {
+            for c in bytes.chunks_exact(8) {
+                out.push(f64::from_le_bytes([
+                    c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7],
+                ]) as f32);
+            }
+        }
+        DataType::Int8 => out.extend(bytes.iter().map(|&b| i8::from_le_bytes([b]) as f32)),
+        DataType::Uint8 | DataType::Bool => {
+            out.extend(bytes.iter().map(|&b| f32::from(b)));
+        }
+        DataType::Int16 => {
+            out.extend(bytes.chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]]) as f32))
+        }
+
+        DataType::Int32 => out.extend(bytes.chunks_exact(4).map(|c| le_i32(c) as f32)),
+        DataType::Int64 => out.extend(bytes.chunks_exact(8).map(|c| {
+            let v = i64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]);
+            v as f32
+        })),
+        DataType::Float16 => out.extend(bytes.chunks_exact(2).map(|c| half_to_f32(le_u16(c)))),
+        // BFloat16 stays unmaterialized: widening loses the upper mantissa
+        // bits silently, and no supported model needs it yet.
+        DataType::BFloat16 => return Err(DnnError::Unsupported("tensor data type")),
+    }
+    Ok(())
+}
+
+/// IEEE 754 half-precision → single-precision conversion.
+fn half_to_f32(h: u16) -> f32 {
+    let sign = u32::from(h >> 15) << 31;
+    let exp = u32::from((h >> 10) & 0x1f);
+    let frac = u32::from(h & 0x03ff);
+    let bits = if exp == 0 {
+        // Subnormal half (or zero): renormalize.
+        if frac == 0 {
+            sign
+        } else {
+            let mut e = 0u32;
+            let mut f = frac;
+            while f & 0x0400 == 0 {
+                f <<= 1;
+                e += 1;
+            }
+            sign | ((127 - 15 - e + 1) << 23) | ((f & 0x03ff) << 13)
+        }
+    } else if exp == 0x1f {
+        // Inf / NaN.
+        sign | (0xff << 23) | (frac << 13)
+    } else {
+        sign | ((exp + 127 - 15) << 23) | (frac << 13)
+    };
+    f32::from_bits(bits)
+}
+
 
 fn parse_value_info(mut r: Reader<'_>) -> Result<ValueInfo> {
     let mut name = String::new();

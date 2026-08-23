@@ -30,6 +30,7 @@ and end-to-end constructed graphs (`crates/tpt-cv-dnn/tests/end_to_end.rs`).
 | `Softmax` | Axis softmax. |
 | `Resize` | Nearest / linear up/down sampling. |
 | `NonMaxSuppression` | Post-processing for detection heads. |
+| `ConvTranspose` | 2-D transposed convolution; strides/pads/dilations/groups/output_padding. |
 | `Add` / `Sub` / `Mul` / `Div` | Standalone broadcasted elementwise ops. |
 | `Min` / `Max` | Standalone broadcasted elementwise ops. |
 | `Clip` | Runtime min/max inputs (opset 11+) or attributes (older opsets). |

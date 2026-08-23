@@ -1,0 +1,2 @@
+   Compiling tpt-cv-dnn v0.1.0 (D:\Programming\1PRODUCTION\Open Source\tpt-cv\crates\tpt-cv-dnn)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.59s
