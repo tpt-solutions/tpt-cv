@@ -50,6 +50,6 @@ pub use fast::{fast_corners, fast_corners_with_scores};
 #[cfg(feature = "alloc")]
 pub use matcher::LshMatcher;
 #[cfg(feature = "alloc")]
-pub use optical_flow::{track_points, TrackResult};
+pub use optical_flow::{track_points, track_points_pyramidal, TrackResult};
 #[cfg(feature = "alloc")]
 pub use orb::{hamming_distance, match_descriptors, orb_detect_and_compute, orb_match, KeyPoint};

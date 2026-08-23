@@ -33,15 +33,22 @@ and end-to-end constructed graphs (`crates/tpt-cv-dnn/tests/end_to_end.rs`).
 | `ConvTranspose` | 2-D transposed convolution; strides/pads/dilations/groups/output_padding. |
 | `Add` / `Sub` / `Mul` / `Div` | Standalone broadcasted elementwise ops. |
 | `Min` / `Max` | Standalone broadcasted elementwise ops. |
+| `Pow` | Broadcasted elementwise power. |
+| `Neg` / `Abs` | Unary elementwise ops. |
+| `Tanh` / `Elu` / `Selu` / `Celu` / `HardSigmoid` / `Softplus` / `Softsign` / `ThresholdedRelu` / `Gelu` / `PRelu` | Activation set (`Gelu` uses the tanh approximation; `PRelu` takes a broadcastable per-channel slope input). |
 | `Clip` | Runtime min/max inputs (opset 11+) or attributes (older opsets). |
-| `ReduceSum` / `ReduceMean` | Axes input (opset 13) or attribute; `keepdims`, `noop_with_empty_axes`. |
+| `ReduceSum` / `ReduceMean` / `ReduceMax` / `ReduceMin` / `ReduceProd` | Axes input (opset 13) or attribute; `keepdims`, `noop_with_empty_axes`. |
 | `GlobalAveragePool` | NCHW spatial mean. |
+| `LayerNormalization` | Opset-17 semantics: `axis`, `epsilon`, optional bias. |
+| `InstanceNormalization` / `GroupNormalization` / `LRN` | NCHW normalization ops (`GroupNormalization` via `num_groups`; `LRN` across-channels). |
 | `Shape` | Dims as a 1-D tensor. |
 | `Gather` | 1-D index tensors, negative indices, any axis. |
 | `Squeeze` / `Unsqueeze` | Axes input (opset 13) or attribute; negative axes. |
 | `Flatten` | Axis-based 2-D reshape. |
 | `Split` | Equal parts via `num_outputs`, or explicit sizes (`split` input/attr). |
 | `Cast` | Dtype retag; truncation for integer targets. |
+| `Tile` / `Expand` / `ConstantOfShape` / `Range` | Shape-dependent outputs resolved from runtime inputs by the graph executor. |
+| `ScatterElements` (alias `Scatter`) | Any-rank indices along `axis`; negative indices; `reduction` none/add/mul. |
 | `QuantizeLinear` / `DequantizeLinear` | Scalar scale; u8/i8 zero points. CPU backend only. |
 | `QLinearConv` | INT8 conv: NCHW rank-4, 2-D kernels, explicit pads, dilation, optional bias; i64 accumulation + round-ties-even requantization. `group = 1`, `auto_pad` NOTSET only. CPU backend only. |
 
@@ -54,7 +61,16 @@ so the GPU path always agrees with CPU.
 
 Shape inference (`Operator::infer` + `Graph::node_shapes`) is implemented across
 the supported subset, and graph execution uses a Kahn topological sort
-(`crates/tpt-cv-dnn/src/graph.rs`).
+(`crates/tpt-cv-dnn/src/graph.rs`). Operators whose output shape depends on
+runtime integer tensors (`Reshape`, `Slice`, `Resize`, `Tile`, `Expand`,
+`ConstantOfShape`, `Range`) are resolved per-node by the executor.
+
+Transformer support: beyond the graph operators above, the
+`attention` module (`crates/tpt-cv-dnn/src/attention.rs`) provides
+`scaled_dot_product_attention` (batched, numerically stable row softmax) and a
+conventional `multi_head_attention` block (QKV/output projections with optional
+biases, head split/merge), giving ViT/DETR-class models an independent CPU
+reference path built from the runtime's own kernels.
 
 ## Known gaps (not yet implemented)
 
@@ -62,25 +78,28 @@ These are common in modern detection/segmentation/classification backbones and
 are the most likely to block a real exported model:
 
 **Element-wise / arithmetic**
-- `Pow`, `Neg`, `Abs` (`Add`, `Sub`, `Mul`, `Div`, `Clip`, `Min`, `Max` are now
-  implemented as standalone broadcasted nodes).
+- (none remaining in the pragmatic subset; `Add`/`Sub`/`Mul`/`Div`/`Min`/`Max`
+  `Pow`/`Neg`/`Abs` are implemented.)
 
 **Reductions**
-- `ReduceMax`, `ReduceMin`, `ReduceProd` (`ReduceMean`, `ReduceSum`,
-  `GlobalAveragePool` are now implemented).
+- (none remaining; `ReduceSum`/`ReduceMean`/`ReduceMax`/`ReduceMin`/`ReduceProd`
+  and `GlobalAveragePool` are implemented.)
 
 **Shape / tensor manipulation**
-- `Scatter`/`ScatterElements`, `Tile`, `Expand`, `ConstantOfShape`, `Range`
-  (`Gather`, `Unsqueeze`, `Squeeze`, `Flatten`, `Split`, `Cast`, `Shape` are
+- `ScatterND`; `GatherElements`/`GatherND`; `NonZero`; `TopK`
+  (`Tile`, `Expand`, `ConstantOfShape`, `Range`, `ScatterElements`,
+  `Gather`, `Unsqueeze`, `Squeeze`, `Flatten`, `Split`, `Cast`, `Shape` are
   now implemented).
 
 **Normalization**
-- `InstanceNormalization`, `LayerNormalization`, `GroupNormalization`,
-  `LRN`.
+- (none remaining; `BatchNormalization`, `InstanceNormalization`,
+  `LayerNormalization`, `GroupNormalization`, `LRN` are implemented.)
 
 **Activations**
-- `Tanh`, `HardSigmoid`, `Elu`, `Selu`, `Celu`, `Gelu`, `Softplus`,
-  `Softsign`, `ThresholdedRelu`, `PRelu` (channel-wise).
+- `Erf`-based exact `Gelu` variant (`Gelu` currently uses the tanh
+  approximation); `HardSwish`, `Mish`, `LeakyRelu` parameter validation.
+  (`Tanh`, `Elu`, `Selu`, `Celu`, `HardSigmoid`, `Softplus`, `Softsign`,
+  `ThresholdedRelu`, `PRelu` are now implemented.)
 
 **Convolution family**
 - `DepthwiseConv` (expressible via `Conv` `group`, so partially covered),

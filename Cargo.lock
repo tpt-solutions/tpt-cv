@@ -1038,11 +1038,15 @@ dependencies = [
 [[package]]
 name = "tpt-cv-core"
 version = "0.1.0"
+dependencies = [
+ "libm",
+]
 
 [[package]]
 name = "tpt-cv-dnn"
 version = "0.1.0"
 dependencies = [
+ "libm",
  "pollster",
  "tpt-cv-core",
  "wgpu",

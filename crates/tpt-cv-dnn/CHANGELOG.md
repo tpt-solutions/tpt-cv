@@ -8,6 +8,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.1.0]
 
 ### Added
+- `attention`: transformer attention primitives — `scaled_dot_product_attention`
+  (batched, numerically stable row softmax, `softmax(QK^T/sqrt(d_k))V`) and
+  `multi_head_attention` (QKV/output projections with optional biases, head
+  split/merge), giving ViT/DETR-class models a CPU reference path built from
+  the runtime's own kernels.
+- `ops`: `LayerNormalization` (opset-17 semantics: `axis`, `epsilon`, optional
+  bias), `InstanceNormalization`, `GroupNormalization` (`num_groups`), and
+  `LRN` (across-channels).
+- `ops`: broadcasted elementwise `Pow`; unary elementwise ops and activations
+  `Neg`, `Abs`, `Tanh`, `Elu`, `Selu`, `Celu`, `HardSigmoid`, `Softplus`,
+  `Softsign`, `ThresholdedRelu`, `Gelu` (tanh approximation) via a shared
+  parameterized unary kernel; `PRelu` with a broadcastable per-channel slope.
+- `ops`: reductions `ReduceMax`/`ReduceMin`/`ReduceProd` sharing the existing
+  axes/`keepdims`/`noop_with_empty_axes` machinery.
+- `ops`: shape/tensor-manipulation ops `Tile`, `Expand`, `ConstantOfShape`
+  (tensor or float attribute value), `Range`, and `ScatterElements` (legacy
+  `Scatter` alias; any-rank indices, negative indices, `reduction`
+  none/add/mul). Their runtime-dependent output shapes are resolved per node by
+  the graph executor like `Reshape`/`Slice`/`Resize`.
+- `no_std`, GPU-free INT8 inference path: `cargo build -p tpt-cv-dnn
+  --no-default-features --features alloc,cpu` now builds for
+  `thumbv7em-none-eabihf`, so `QuantizeLinear`/`DequantizeLinear`/`QLinearConv`
+  models can run on microcontrollers without `wgpu`. CPU kernels' std-only
+  float methods now route through `libm`.
 - `onnx`: clean-room, dependency-free ONNX protobuf decoder (`parse_model`)
   for the model/graph/node/tensor/attribute messages needed by the runtime.
 - `tensor`: dense C-contiguous `f32` `Tensor` with `reshape`, `transpose`,

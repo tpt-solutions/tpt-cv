@@ -317,7 +317,7 @@ pub fn lab_unit(r: f32, g: f32, b: f32) -> (f32, f32, f32) {
         if c <= 0.040_45 {
             c / 12.92
         } else {
-            ((c + 0.055) / 1.055).powf(2.4)
+            libm::powf((c + 0.055) / 1.055, 2.4)
         }
     };
     let (r, g, b) = (lin(r), lin(g), lin(b));
@@ -332,7 +332,7 @@ pub fn lab_unit(r: f32, g: f32, b: f32) -> (f32, f32, f32) {
     const WZ: f32 = 1.088_83;
     let f = |t: f32| {
         if t > 216.0 / 24_389.0 {
-            t.powf(1.0 / 3.0)
+            libm::powf(t, 1.0 / 3.0)
         } else {
             (24_389.0 / 27.0 * t + 16.0) / 116.0
         }
@@ -384,7 +384,7 @@ pub fn rgb_from_lab_unit(l: f32, a: f32, b: f32) -> (f32, f32, f32) {
         if c <= 0.003_130_8 {
             12.92 * c
         } else {
-            1.055 * c.powf(1.0 / 2.4) - 0.055
+            1.055 * libm::powf(c, 1.0 / 2.4) - 0.055
         }
     };
     (gam(rl), gam(gl), gam(bl))

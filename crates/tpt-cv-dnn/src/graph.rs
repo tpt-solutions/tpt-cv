@@ -10,6 +10,7 @@ use crate::tensor::{validate_shape, Tensor};
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 use alloc::string::String;
+use alloc::vec;
 use alloc::vec::Vec;
 
 /// A single graph node: a kernel plus its input/output value names.
@@ -217,7 +218,7 @@ impl Graph {
                             if !sc.is_finite() {
                                 return 0usize;
                             }
-                            (*a as f64 * *sc as f64).round() as usize
+                            libm::round(*a as f64 * *sc as f64) as usize
                         })
                         .collect();
                     validate_shape(&out)?;
@@ -225,6 +226,63 @@ impl Graph {
                 } else {
                     Err(DnnError::Infer("Resize missing scales/sizes"))
                 }
+            }
+            "Tile" => {
+                let repeats: Vec<usize> = inputs[1]
+                    .data()
+                    .iter()
+                    .map(|&v| v.max(0.0) as usize)
+                    .collect();
+                let mut out: Vec<usize> = inputs[0].shape().to_vec();
+                out.resize(repeats.len().max(out.len()), 1);
+                for (o, &r) in out.iter_mut().zip(repeats.iter()) {
+                    *o = o.saturating_mul(r);
+                }
+                validate_shape(&out)?;
+                Ok(vec![out])
+            }
+            "Expand" => {
+                let target: Vec<usize> = inputs[1]
+                    .data()
+                    .iter()
+                    .map(|&v| v.max(0.0) as usize)
+                    .collect();
+                let src = inputs[0].shape();
+                let off = target.len().saturating_sub(src.len());
+                for (i, &d) in src.iter().enumerate() {
+                    if off + i < target.len()
+                        && target[off + i] != 1
+                        && d != 1
+                        && target[off + i] != d
+                    {
+                        return Err(DnnError::ShapeMismatch("Expand: shape mismatch"));
+                    }
+                }
+                validate_shape(&target)?;
+                Ok(vec![target])
+            }
+            "ConstantOfShape" => {
+                let out: Vec<usize> = inputs[0]
+                    .data()
+                    .iter()
+                    .map(|&v| v.max(0.0) as usize)
+                    .collect();
+                validate_shape(&out)?;
+                Ok(vec![out])
+            }
+            "Range" => {
+                if inputs.len() < 3 {
+                    return Err(DnnError::Graph("Range needs start/limit/delta"));
+                }
+                let start = inputs[0].data()[0];
+                let limit = inputs[1].data()[0];
+                let delta = inputs[2].data()[0];
+                if delta == 0.0 {
+                    return Err(DnnError::ValueError("Range: delta must be non-zero"));
+                }
+                let count = (libm::ceilf((limit - start) / delta).max(0.0)) as usize;
+                validate_shape(&[count])?;
+                Ok(vec![vec![count]])
             }
             _ => {
                 let out = node.op.infer(&shapes)?;

@@ -40,6 +40,7 @@
 
 extern crate alloc;
 
+pub mod attention;
 pub mod backend;
 #[cfg(feature = "gpu")]
 pub mod benchmark;

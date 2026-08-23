@@ -20,8 +20,8 @@ Guidance for AI coding agents and humans working in this repository.
   keep intra-doc links valid.
 - Every source file starts with an SPDX header:
   `// SPDX-License-Identifier: MIT OR Apache-2.0`
-- Feature-gate `std`/`alloc` in `tpt-cv-core` and `tpt-cv-filter`; `no_std` must build
-  on `thumbv7em-none-eabihf`.
+- Feature-gate `std`/`alloc` in `tpt-cv-core`, `tpt-cv-filter`, and `tpt-cv-dnn`
+  (`alloc,cpu` only, no `real-gpu`); `no_std` must build on `thumbv7em-none-eabihf`.
 - The nightly-only `portable-simd` feature must always have a scalar fallback.
 - `tpt-cv-dnn` GPU path is gated behind the `real-gpu` feature (links `wgpu` +
   `pollster`); do not make GPU the default path. CPU/SIMD is the default; the scalar
@@ -42,6 +42,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo doc --no-deps --workspace   # rustdoc warnings are denied via RUSTDOCFLAGS="-D warnings" in CI
 cargo build --target wasm32-unknown-unknown --workspace
 cargo build -p tpt-cv-core --no-default-features --target thumbv7em-none-eabihf
+cargo build -p tpt-cv-dnn --no-default-features --features alloc,cpu --target thumbv7em-none-eabihf
 cargo deny check
 cargo +nightly fuzz run onnx_parser   # keep the ONNX parser panic-free
 ```

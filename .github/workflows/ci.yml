@@ -42,6 +42,12 @@ jobs:
       - name: build (no_std filter)
         run: cargo build -p tpt-cv-filter --no-default-features --target thumbv7em-none-eabihf
 
+      # GPU-free INT8 inference path: `cpu`/`alloc` only, no `std`, no `wgpu`.
+      # Verifies QLinearConv/QuantizeLinear/DequantizeLinear and the rest of
+      # the CPU kernel set stay buildable for microcontroller targets.
+      - name: build (no_std dnn, cpu INT8 path)
+        run: cargo build -p tpt-cv-dnn --no-default-features --features alloc,cpu --target thumbv7em-none-eabihf
+
       # Compiles the real wgpu GPU backend so it cannot bit-rot. Running the
       # GPU kernels themselves needs a physical adapter, so the actual
       # execution/parity tests are run locally, not here.

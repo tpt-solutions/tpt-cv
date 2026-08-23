@@ -24,3 +24,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `rgb_to_ycbcr`, `ycbcr_to_rgb`) and CIE L\*a\*b\* (D65) conversions
   (`lab_unit`, `rgb_from_lab_unit`), generic over sample type.
 - `examples/color_spaces.rs`: HSV/YCbCr/Lab round-trip walkthrough.
+- `color`'s Lab gamma correction now uses `libm::powf` instead of `f32::powf`,
+  fixing a `no_std` build break (`f32::powf` needs `std`) uncovered while
+  wiring up `tpt-cv-dnn`'s `no_std` INT8 inference path.

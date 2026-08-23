@@ -346,3 +346,84 @@ intentional local backups — leave them alone, not a hygiene item.
   entry (color YCbCr/Lab; filter bilateral/median/hough/adaptive/pipeline; feature
   optical_flow; geo pnp/recover_pose; dnn elementwise/ConvTranspose/reduce/shape-ops/
   quantization/bridge/benchmark).
+
+## Phase 7 — Bug Fixes, ONNX Coverage & Innovation (2026-08 follow-up review)
+
+A platform review (bugs/todos/missing-features audit, independently re-verified) found the
+codebase still clean overall, with one minor panic-risk fix and a set of concrete capability
+gaps and innovative additions worth tracking.
+
+### Bug fix
+- [x] `tpt-cv-filter::contour::largest_contour` used
+  `a.area().abs().partial_cmp(&b.area().abs()).unwrap()` — could panic if `area()` ever
+  produced NaN. *Done: switched to `f32::total_cmp`, which is a total order and can never
+  panic; `contour::tests` still pass.*
+
+### `tpt-cv-dnn` — ONNX operator coverage
+- [x] Attention/Transformer op subset: `LayerNormalization`, `Gelu`, and MatMul-based
+  multi-head attention support — highest-leverage remaining gap; blocks any ViT/DETR-class
+  model, not just YOLO/MobileNet-era nets.
+  *Done: `LayerNormalization` (opset-17 semantics) and `Gelu` as graph ops, plus a
+  dedicated `attention` module (`scaled_dot_product_attention` with batched,
+  numerically stable row softmax, and a full `multi_head_attention` block with
+  QKV/output projections and optional biases) validated against hand-computed
+  references in `crates/tpt-cv-dnn/src/attention.rs`.*
+- [x] Remaining elementwise/reduction ops: `Pow`/`Neg`/`Abs`, `ReduceMax`/`ReduceMin`/`ReduceProd`.
+  *Done: `Pow` joined the broadcasted binary kernel; `Neg`/`Abs` (plus the whole
+  activation set) via a shared unary elementwise kernel; `ReduceKind` extended
+  to Max/Min/Prod with per-kind init/combine so `keepdims`/axes semantics are
+  identical across all five reductions.*
+- [x] `Scatter*`/`Tile`/`Expand`/`ConstantOfShape`/`Range`.
+  *Done: `ScatterElements` (legacy `Scatter` alias accepted; any-rank indices,
+  negative indices, `reduction` none/add/mul), runtime-shaped `Tile`, `Expand`,
+  `ConstantOfShape` (value from tensor or float attribute), and `Range`
+  (non-zero delta enforced); output shapes resolved by `Graph::node_shapes`
+  like `Reshape`/`Slice`/`Resize`.*
+- [x] Remaining normalization ops: `InstanceNormalization`, `GroupNormalization`, `LRN`.
+  *Done: NCHW kernels for all three (`GroupNormalization` via `num_groups`,
+  `LRN` across-channels with size/alpha/beta/bias), sharing scale/bias
+  validation helpers with `LayerNormalization`.*
+- [x] Remaining activations: `Tanh`, `PRelu`, and others cataloged in
+  `docs/onnx-opset-gaps.md`.
+  *Done: `Tanh`, `Elu`, `Selu`, `Celu`, `HardSigmoid`, `Softplus`,
+  `Softsign`, `ThresholdedRelu`, `Gelu` (tanh approximation) through a single
+  parameterized unary kernel, plus `PRelu` with broadcastable per-channel
+  slope; remaining gaps (`HardSwish`, exact-erf `Gelu`) noted in the doc.*
+- [ ] 3D convolution.
+- [ ] `LSTM`/`GRU`/`RNN` recurrent ops.
+- [ ] `If`/`Loop`/`Scan` control flow.
+- [ ] `MatMulInteger`, per-axis quantization scales, grouped `QLinearConv`.
+- [ ] Dynamic ONNX shape support (currently `graph.rs` returns `Err` rather than guessing —
+  revisit once a concrete adopter needs it).
+
+### `tpt-cv-feature`
+- [x] Pyramidal (coarse-to-fine) Lucas-Kanade optical flow — the existing `optical_flow`
+  module is single-level (noted as future work at landing time); a pyramid meaningfully
+  improves large-motion tracking.
+  *Done: `track_points_pyramidal` builds up to `levels` half-resolution frames
+  (3×3 binomial low-pass before 2× decimation to prevent aliasing), tracks at
+  the coarsest level, then doubles and refines the flow down to full resolution.
+  The LK core was also corrected to use target-image gradients recomputed each
+  iteration (the old fixed reference-gradient Hessian only converged near zero)
+  with a scale-invariant texture test; partially out-of-frame windows are now
+  handled instead of failing the point. Levels stop subdividing when the next
+  scale gets too small for the integration window.*
+
+### Innovative additions
+- [x] `no_std`, GPU-free INT8 inference path for `tpt-cv-dnn`: pair the existing
+  `QLinearConv`/quantize-dequantize kernels with the `no_std` core/filter story so quantized
+  models can target microcontroller SIMD/NPU paths without requiring `wgpu`. Distinctive vs.
+  OpenCV/onnxruntime, neither of which runs cleanly on Cortex-M. — *Done:* `tpt-cv-dnn
+  --no-default-features --features alloc,cpu` now builds on `thumbv7em-none-eabihf` (new
+  `build (no_std dnn, cpu INT8 path)` CI job); fixed the workspace-inherited `tpt-cv-core`
+  dependency that was silently pulling `std` back in, switched the CPU kernels'
+  std-only float methods (`exp`/`sqrt`/`round_ties_even`/`tanh`/`powf`/...) to `libm`,
+  and added a `libm`-backed `no_std` path for `tpt-cv-core`'s Lab color conversion
+  (`powf`) along the way.
+- [ ] `no_std`-safe streaming `FrameSource` abstraction (demo layer, not core crates) to
+  unify `document-scanner-wasm` (`getUserMedia`) and `defect-inspector` (simulated file
+  sequence) behind one pluggable trait, opening the door to future async serial/USB camera
+  backends without violating the core no-FFI rule.
+- [ ] WASM SIMD (`wasm32` `simd128`) build target for `document-scanner-wasm` — already have
+  `portable-simd` + `wgpu`; a `simd128`-enabled build gives the browser demo a real
+  no-GPU perf story that OpenCV.js can't cleanly match.

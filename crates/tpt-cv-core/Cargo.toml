@@ -11,6 +11,10 @@ keywords = ["computer-vision", "image-processing", "no_std", "pixel", "multimedi
 categories = ["multimedia::images", "science", "no-std"]
 
 [dependencies]
+# Pure-Rust (`no_std`-capable) math providing `powf` etc. on bare-metal
+# targets where `std`'s libm-backed float methods are absent. Used only by
+# `color.rs`'s sRGB<->Lab gamma correction.
+libm = { version = "0.2", default-features = false }
 
 [features]
 default = ["std", "alloc"]

@@ -11,7 +11,15 @@ keywords = ["computer-vision", "onnx", "neural-network", "inference", "wasm"]
 categories = ["science::robotics", "multimedia::images", "wasm"]
 
 [dependencies]
-tpt-cv-core = { workspace = true }
+# `default-features = false` here (rather than `{ workspace = true }`) is
+# required for the `no_std` build: the workspace-level dependency pins
+# `default-features = true` for every other consumer, which would silently
+# pull `std` back in for `tpt-cv-dnn` regardless of this crate's own
+# feature flags. See the matching note in `tpt-cv-filter/Cargo.toml`.
+tpt-cv-core = { path = "../tpt-cv-core", version = "0.1.0", default-features = false }
+# Pure-Rust (`no_std`-capable) math providing `sqrt`/`exp`/`tanh`/`powf` etc.
+# on bare-metal targets where `std`'s libm-backed float methods are absent.
+libm = { version = "0.2", default-features = false }
 
 # Optional GPU compute backend (enabled by the `real-gpu` feature).
 wgpu = { version = "0.20", optional = true }

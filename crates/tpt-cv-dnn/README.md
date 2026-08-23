@@ -118,6 +118,22 @@ shape mismatches, inference failures, and device errors — implements
 | `Resize`            | nearest / linear, `scales` or `sizes`              |
 | `NonMaxSuppression` | detection post-processing                          |
 
+## `no_std` / embedded: GPU-free INT8 inference
+
+The CPU kernel backend builds `no_std` (`alloc` + `cpu`, no `std`, no `wgpu`),
+verified on `thumbv7em-none-eabihf` (ARM Cortex-M4F):
+
+```sh
+cargo build -p tpt-cv-dnn --no-default-features --features alloc,cpu \
+    --target thumbv7em-none-eabihf
+```
+
+Combined with `QuantizeLinear` / `DequantizeLinear` / `QLinearConv`, this gives
+a fully-quantized INT8 model an inference path that never links `wgpu` or
+`std` — the same operator subset that runs on a server or in the browser also
+runs on a microcontroller. `f32::sqrt`/`exp`/`tanh`/`powf`/etc., which need
+`std` on this target, are routed through the `no_std`-compatible `libm` crate.
+
 ## License
 
 Dual-licensed under MIT OR Apache-2.0. Copyright (c) 2026 TPT Solutions.

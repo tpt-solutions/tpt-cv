@@ -388,7 +388,7 @@ fn trace_contour<T: Sample>(
 pub fn largest_contour(contours: &[Contour]) -> Option<Contour> {
     contours
         .iter()
-        .max_by(|a, b| a.area().abs().partial_cmp(&b.area().abs()).unwrap())
+        .max_by(|a, b| a.area().abs().total_cmp(&b.area().abs()))
         .cloned()
 }
 

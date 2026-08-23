@@ -8,6 +8,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Phase 7 — ONNX coverage & pyramidal optical flow.** `tpt-cv-dnn` gained a
+  transformer `attention` module (`scaled_dot_product_attention`,
+  `multi_head_attention`) plus graph operators: `LayerNormalization`,
+  `InstanceNormalization`, `GroupNormalization`, `LRN`, `Pow`, `Neg`, `Abs`,
+  `Tanh`, `Elu`, `Selu`, `Celu`, `HardSigmoid`, `Softplus`, `Softsign`,
+  `ThresholdedRelu`, `Gelu`, `PRelu`, `ReduceMax`/`ReduceMin`/`ReduceProd`,
+  `Tile`, `Expand`, `ConstantOfShape`, `Range`, and `ScatterElements`
+  (alias `Scatter`). `tpt-cv-feature` gained pyramidal coarse-to-fine
+  Lucas–Kanade tracking (`track_points_pyramidal`) and a corrected LK kernel
+  (per-iteration target-image gradients, scale-invariant texture test,
+  partial-window handling).
+
+### Added
 - **Phase 0 — Foundations.** Cargo workspace (`tpt-cv-core`, `tpt-cv-filter`,
   `tpt-cv-feature`, `tpt-cv-geo`, `tpt-cv-dnn`) with dual MIT/Apache-2.0
   licensing, SPDX headers, `LICENSE-MIT`/`LICENSE-APACHE`, repo docs

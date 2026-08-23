@@ -8,6 +8,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.1.0]
 
 ### Added
+- `optical_flow`: pyramidal (coarse-to-fine) Lucas–Kanade tracking via
+  `track_points_pyramidal`. Pyramid levels are built with a 3×3 binomial
+  low-pass before 2× decimation to prevent aliasing, tracking starts at the
+  coarsest level, and the flow is doubled and refined down to full resolution;
+  subdivision stops when a level becomes too small for the integration window.
+
+### Fixed
+- `optical_flow`: the single-level LK kernel now recomputes target-image
+  gradients every iteration (the previous fixed reference-gradient Hessian only
+  converged for near-zero displacements), uses a scale-invariant texture test
+  so blurred pyramid levels are not misjudged as flat, and handles windows that
+  partially leave the frame instead of failing the point outright.
 - `fast`: FAST-9 corner detector (`fast_corners`, `fast_corners_with_scores`)
   with optional non-maximum suppression (`alloc`-gated).
 - `orb`: ORB keypoint detection + rotated BRIEF descriptors

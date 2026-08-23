@@ -9,7 +9,28 @@ use crate::error::{DnnError, Result};
 use crate::onnx::Attribute;
 use crate::tensor::{validate_shape, DataType, Tensor};
 
+use alloc::boxed::Box;
+use alloc::string::ToString;
+use alloc::vec;
 use alloc::vec::Vec;
+
+/// Round-half-to-even, matching `f32::round_ties_even`'s tie-breaking rule.
+/// `core`/`libm` only provide round-half-away-from-zero, so ties are
+/// resolved here by hand.
+#[inline]
+fn round_ties_even(x: f32) -> f32 {
+    let flr = libm::floorf(x);
+    let diff = x - flr;
+    if diff < 0.5 {
+        flr
+    } else if diff > 0.5 {
+        flr + 1.0
+    } else if libm::fmodf(flr, 2.0) == 0.0 {
+        flr
+    } else {
+        flr + 1.0
+    }
+}
 
 /// A single graph node's compute + shape-inference behavior.
 pub trait Operator: Send + Sync {
@@ -178,7 +199,7 @@ impl Operator for Sigmoid {
             .iter_mut()
             .zip(inputs[0].data().iter())
         {
-            *o = 1.0 / (1.0 + (-v).exp());
+            *o = 1.0 / (1.0 + libm::expf(-v));
         }
         Ok(())
     }
@@ -889,7 +910,7 @@ impl Operator for BatchNorm {
             let bb = b[ch];
             let m = mean[ch];
             let v = var[ch];
-            od[i] = (xd[i] - m) / (v + self.epsilon).sqrt() * s + bb;
+            od[i] = (xd[i] - m) / libm::sqrtf(v + self.epsilon) * s + bb;
         }
         Ok(())
     }
@@ -1189,7 +1210,7 @@ impl Operator for Softmax {
                 }
                 let mut sum = 0.0f32;
                 for d in 0..dim {
-                    let e = (xd[base + d * inner] - max).exp();
+                    let e = libm::expf(xd[base + d * inner] - max);
                     od[base + d * inner] = e;
                     sum += e;
                 }
@@ -1451,7 +1472,7 @@ impl Operator for Resize {
             let out: Vec<usize> = x
                 .iter()
                 .zip(scales.iter())
-                .map(|(a, s)| (*a as f64 * *s as f64).round() as usize)
+                .map(|(a, s)| libm::round(*a as f64 * *s as f64) as usize)
                 .collect();
             validate_shape(&out)?;
             return Ok(vec![out]);
@@ -1514,9 +1535,9 @@ fn flat_src(xd: &[f32], shape: &[usize], sidx: &[f32], nearest: bool) -> f32 {
     let mut idx = vec![0usize; rank];
     for d in 0..rank {
         let v = if nearest {
-            sidx[d].round()
+            libm::roundf(sidx[d])
         } else {
-            sidx[d].floor()
+            libm::floorf(sidx[d])
         };
         idx[d] = v.clamp(0.0, (shape[d].max(1) - 1) as f32) as usize;
     }
@@ -1536,8 +1557,8 @@ fn flat_src(xd: &[f32], shape: &[usize], sidx: &[f32], nearest: bool) -> f32 {
 fn sample_bilinear(xd: &[f32], shape: &[usize], c: usize, y: f32, x: f32) -> f32 {
     let h = shape[2];
     let w = shape[3];
-    let y0 = y.floor().clamp(0.0, (h - 1) as f32) as usize;
-    let x0 = x.floor().clamp(0.0, (w - 1) as f32) as usize;
+    let y0 = libm::floorf(y).clamp(0.0, (h - 1) as f32) as usize;
+    let x0 = libm::floorf(x).clamp(0.0, (w - 1) as f32) as usize;
     let y1 = (y0 + 1).min(h - 1);
     let x1 = (x0 + 1).min(w - 1);
     let dy = y - y0 as f32;
@@ -1736,6 +1757,8 @@ pub enum BinaryKind {
     Min,
     /// Elementwise maximum.
     Max,
+    /// First operand raised to the power of the second (`Pow`).
+    Pow,
 }
 
 impl BinaryKind {
@@ -1747,6 +1770,7 @@ impl BinaryKind {
             BinaryKind::Div => "Div",
             BinaryKind::Min => "Min",
             BinaryKind::Max => "Max",
+            BinaryKind::Pow => "Pow",
         }
     }
 
@@ -1758,6 +1782,7 @@ impl BinaryKind {
             BinaryKind::Div => a / b,
             BinaryKind::Min => a.min(b),
             BinaryKind::Max => a.max(b),
+            BinaryKind::Pow => libm::powf(a, b),
         }
     }
 }
@@ -1884,9 +1909,32 @@ pub enum ReduceKind {
     Sum,
     /// Arithmetic mean over the reduced axes.
     Mean,
+    /// Maximum over the reduced axes (`ReduceMax`).
+    Max,
+    /// Minimum over the reduced axes (`ReduceMin`).
+    Min,
+    /// Product over the reduced axes (`ReduceProd`).
+    Prod,
 }
 
 impl ReduceKind {
+    fn init(self) -> f32 {
+        match self {
+            ReduceKind::Sum | ReduceKind::Mean => 0.0,
+            ReduceKind::Max => f32::NEG_INFINITY,
+            ReduceKind::Min => f32::INFINITY,
+            ReduceKind::Prod => 1.0,
+        }
+    }
+
+    fn combine(self, acc: f32, v: f32) -> f32 {
+        match self {
+            ReduceKind::Sum | ReduceKind::Mean => acc + v,
+            ReduceKind::Max => acc.max(v),
+            ReduceKind::Min => acc.min(v),
+            ReduceKind::Prod => acc * v,
+        }
+    }
     fn finish(self, acc: f32, count: usize) -> f32 {
         match self {
             ReduceKind::Sum => acc,
@@ -1897,12 +1945,17 @@ impl ReduceKind {
                     acc / count as f32
                 }
             }
+            // Max/Min/Prod need no post-pass.
+            ReduceKind::Max | ReduceKind::Min | ReduceKind::Prod => acc,
         }
     }
     fn op_type_name(self) -> &'static str {
         match self {
             ReduceKind::Sum => "ReduceSum",
             ReduceKind::Mean => "ReduceMean",
+            ReduceKind::Max => "ReduceMax",
+            ReduceKind::Min => "ReduceMin",
+            ReduceKind::Prod => "ReduceProd",
         }
     }
 }
@@ -1997,7 +2050,7 @@ impl Operator for Reduce {
         let out_strides = outputs[0].strides().to_vec();
         let odata = outputs[0].data_mut();
         for o in odata.iter_mut() {
-            *o = 0.0;
+            *o = self.kind.init();
         }
         // Per-input-dim output stride: 0 for reduced dims, otherwise the
         // stride of the corresponding *kept* output dimension (which differs
@@ -2018,7 +2071,7 @@ impl Operator for Reduce {
                 rem /= in_shape[i];
                 off += d * dim_stride[i];
             }
-            odata[off] += v;
+            odata[off] = self.kind.combine(odata[off], v);
         }
         for o in odata.iter_mut() {
             *o = self.kind.finish(*o, per_cell);
@@ -2186,7 +2239,7 @@ fn quantize_value(v: f32, scale: f32, zp: f32, qmin: f32, qmax: f32) -> f32 {
     if !v.is_finite() || scale <= 0.0 {
         return zp;
     }
-    let q = (v / scale).round_ties_even() + zp;
+    let q = round_ties_even(v / scale) + zp;
     q.clamp(qmin, qmax)
 }
 
@@ -2465,7 +2518,7 @@ fn qlinear_conv_run(k: &QLinearConv, inputs: &[&Tensor], outputs: &mut [Tensor])
                         acc += b[oc] as i64;
                     }
                     let scaled = acc as f32 * requant;
-                    let q = (scaled.round_ties_even() + yzp).clamp(qmin, qmax);
+                    let q = (round_ties_even(scaled) + yzp).clamp(qmin, qmax);
                     let idx = ((bn * c_out + oc) * out_h + oh) * out_w + ow;
                     od[idx] = q;
                 }
@@ -2473,6 +2526,721 @@ fn qlinear_conv_run(k: &QLinearConv, inputs: &[&Tensor], outputs: &mut [Tensor])
         }
     }
     Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Unary elementwise ops and remaining activations
+// ---------------------------------------------------------------------------
+
+/// The supported unary elementwise kernels (including the remaining ONNX
+/// activations). Parameterized variants carry their attributes directly.
+#[derive(Clone, Copy, Debug)]
+pub enum UnaryKind {
+    /// Negation (`Neg`).
+    Neg,
+    /// Absolute value (`Abs`).
+    Abs,
+    /// Hyperbolic tangent (`Tanh`).
+    Tanh,
+    /// Exponential linear unit (`Elu`) with parameter `alpha`.
+    Elu(f32),
+    /// Scaled exponential linear unit (`Selu`) with `alpha`/`gamma`.
+    Selu(f32, f32),
+    /// Continuously differentiable ELU (`Celu`) with parameter `alpha`.
+    Celu(f32),
+    /// `HardSigmoid` with `alpha`/`beta`.
+    HardSigmoid(f32, f32),
+    /// `Softplus`: `ln(1 + exp(x))`.
+    Softplus,
+    /// `Softsign`: `x / (1 + |x|)`.
+    Softsign,
+    /// `ThresholdedRelu` with parameter `alpha`.
+    ThresholdedRelu(f32),
+    /// Gaussian-error linear unit (`Gelu`, tanh approximation).
+    Gelu,
+}
+
+impl UnaryKind {
+    fn op_type_name(self) -> &'static str {
+        match self {
+            UnaryKind::Neg => "Neg",
+            UnaryKind::Abs => "Abs",
+            UnaryKind::Tanh => "Tanh",
+            UnaryKind::Elu(_) => "Elu",
+            UnaryKind::Selu(..) => "Selu",
+            UnaryKind::Celu(_) => "Celu",
+            UnaryKind::HardSigmoid(..) => "HardSigmoid",
+            UnaryKind::Softplus => "Softplus",
+            UnaryKind::Softsign => "Softsign",
+            UnaryKind::ThresholdedRelu(_) => "ThresholdedRelu",
+            UnaryKind::Gelu => "Gelu",
+        }
+    }
+
+    fn eval(self, x: f32) -> f32 {
+        match self {
+            UnaryKind::Neg => -x,
+            UnaryKind::Abs => x.abs(),
+            UnaryKind::Tanh => libm::tanhf(x),
+            UnaryKind::Elu(alpha) => {
+                if x >= 0.0 {
+                    x
+                } else {
+                    alpha * libm::expm1f(x)
+                }
+            }
+            UnaryKind::Selu(alpha, gamma) => {
+                if x >= 0.0 {
+                    gamma * x
+                } else {
+                    gamma * alpha * libm::expm1f(x)
+                }
+            }
+            UnaryKind::Celu(alpha) => {
+                if x >= 0.0 {
+                    x
+                } else {
+                    alpha * libm::expm1f(x)
+                }
+            }
+            UnaryKind::HardSigmoid(alpha, beta) => (alpha * x + beta).clamp(0.0, 1.0),
+            // Numerically stable softplus: ln(1+e^x) = max(x,0) + ln1p(e^-|x|).
+            UnaryKind::Softplus => x.max(0.0) + libm::log1pf(libm::expf(-x.abs())),
+            UnaryKind::Softsign => x / (1.0 + x.abs()),
+            UnaryKind::ThresholdedRelu(alpha) => {
+                if x > alpha {
+                    x
+                } else {
+                    0.0
+                }
+            }
+            UnaryKind::Gelu => {
+                const SQRT_2_OVER_PI: f32 = 0.797_884_6;
+                let inner = SQRT_2_OVER_PI * (x + 0.044715 * x * x * x);
+                0.5 * x * (1.0 + libm::tanhf(inner))
+            }
+        }
+    }
+}
+
+/// A standalone unary elementwise operator (`Neg`, `Abs`, and the activation
+/// set `Tanh`/`Elu`/`Selu`/`Celu`/`HardSigmoid`/`Softplus`/`Softsign`/
+/// `ThresholdedRelu`/`Gelu`).
+pub struct UnaryElementwise {
+    kind: UnaryKind,
+}
+
+impl UnaryElementwise {
+    /// Build a kernel for `kind`.
+    pub const fn new(kind: UnaryKind) -> Self {
+        Self { kind }
+    }
+}
+
+impl Operator for UnaryElementwise {
+    fn op_type(&self) -> &'static str {
+        self.kind.op_type_name()
+    }
+
+    fn infer(&self, inputs: &[Option<Vec<usize>>]) -> Result<Vec<Vec<usize>>> {
+        Ok(vec![inputs[0]
+            .clone()
+            .ok_or(DnnError::Infer("unary input"))?])
+    }
+
+    fn run(&self, inputs: &[&Tensor], outputs: &mut [Tensor]) -> Result<()> {
+        for (o, &v) in outputs[0]
+            .data_mut()
+            .iter_mut()
+            .zip(inputs[0].data().iter())
+        {
+            *o = self.kind.eval(v);
+        }
+        Ok(())
+    }
+}
+
+/// `PRelu`: leaky ReLU with a broadcastable per-channel slope taken from
+/// runtime input 1 (`slope`). For each element: `x >= 0 ? x : x * slope`.
+pub struct Prelu;
+
+impl Operator for Prelu {
+    fn op_type(&self) -> &'static str {
+        "PRelu"
+    }
+    fn infer(&self, inputs: &[Option<Vec<usize>>]) -> Result<Vec<Vec<usize>>> {
+        let a = inputs
+            .first()
+            .cloned()
+            .flatten()
+            .ok_or(DnnError::Infer("PRelu input"))?;
+        let b = inputs
+            .get(1)
+            .cloned()
+            .flatten()
+            .ok_or(DnnError::Infer("PRelu slope"))?;
+        Ok(vec![broadcast_shapes(&a, &b)?])
+    }
+    fn run(&self, inputs: &[&Tensor], outputs: &mut [Tensor]) -> Result<()> {
+        let x = inputs.first().ok_or(DnnError::Graph("missing input"))?;
+        let slope = inputs.get(1).ok_or(DnnError::Graph("missing slope"))?;
+        let out_shape = outputs[0].shape().to_vec();
+        let rank = out_shape.len();
+        let sx = broadcast_strides(x.shape(), &out_shape);
+        let ss = broadcast_strides(slope.shape(), &out_shape);
+        let (xd, sd, od) = (x.data(), slope.data(), outputs[0].data_mut());
+        for (flat, o) in od.iter_mut().enumerate() {
+            let mut rem = flat;
+            let mut ox = 0usize;
+            let mut os = 0usize;
+            for i in (0..rank).rev() {
+                let d = rem % out_shape[i];
+                rem /= out_shape[i];
+                ox += d * sx[i];
+                os += d * ss[i];
+            }
+            let v = xd[ox];
+            *o = if v < 0.0 { v * sd[os] } else { v };
+        }
+        Ok(())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Normalization ops
+// ---------------------------------------------------------------------------
+
+fn attr_epsilon(attrs: &[Attribute]) -> f32 {
+    attr(attrs, "epsilon").map(|a| a.f).unwrap_or(1e-5)
+}
+
+/// `LayerNormalization` (opset 17): normalize over the trailing axes starting
+/// at `axis`, then scale (and optionally shift). Inputs: `[x, scale, bias?]`.
+pub struct LayerNormalization {
+    axis: i64,
+    epsilon: f32,
+}
+
+impl LayerNormalization {
+    /// Build a kernel from parsed attributes.
+    pub fn new(attrs: &[Attribute]) -> Self {
+        Self {
+            axis: attr_int(attrs, "axis", -1),
+            epsilon: attr_epsilon(attrs),
+        }
+    }
+}
+
+impl Operator for LayerNormalization {
+    fn op_type(&self) -> &'static str {
+        "LayerNormalization"
+    }
+    fn infer(&self, inputs: &[Option<Vec<usize>>]) -> Result<Vec<Vec<usize>>> {
+        Ok(vec![inputs[0]
+            .clone()
+            .ok_or(DnnError::Infer("LayerNormalization input"))?])
+    }
+    fn run(&self, inputs: &[&Tensor], outputs: &mut [Tensor]) -> Result<()> {
+        let x = inputs[0];
+        let rank = x.rank();
+        let axis_raw = if self.axis < 0 {
+            self.axis + rank as i64
+        } else {
+            self.axis
+        };
+        if axis_raw < 0 || axis_raw as usize > rank {
+            return Err(DnnError::ShapeMismatch(
+                "LayerNormalization: axis out of range",
+            ));
+        }
+        let axis = axis_raw as usize;
+        let outer: usize = x.shape()[..axis].iter().product();
+        let inner: usize = x.shape()[axis..].iter().product();
+        let scale = inputs[1].data();
+        let bias = inputs.get(2).map(|t| t.data());
+        if scale.len() < inner {
+            return Err(DnnError::ShapeMismatch(
+                "LayerNormalization: scale too small",
+            ));
+        }
+        let (xd, od) = (x.data(), outputs[0].data_mut());
+        for row in 0..outer {
+            let base = row * inner;
+            let mean = xd[base..base + inner].iter().sum::<f32>() / inner as f32;
+            let var = xd[base..base + inner]
+                .iter()
+                .map(|&v| (v - mean) * (v - mean))
+                .sum::<f32>()
+                / inner as f32;
+            let inv = 1.0 / libm::sqrtf(var + self.epsilon);
+            for j in 0..inner {
+                let norm = (xd[base + j] - mean) * inv;
+                od[base + j] = norm * scale[j] + bias.map_or(0.0, |b| b[j]);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Validate an NCHW tensor and return `(n * c, h * w)` row geometry.
+fn nchw_rows(x: &Tensor) -> Result<(usize, usize)> {
+    if x.rank() != 4 {
+        return Err(DnnError::ShapeMismatch("expected NCHW rank 4"));
+    }
+    let s = x.shape();
+    Ok((s[0] * s[1], s[2] * s[3]))
+}
+
+/// Extract per-row scale/bias vectors of length `rows` from inputs 1 and 2.
+fn affine_params<'a>(inputs: &[&'a Tensor], rows: usize) -> Result<(&'a [f32], &'a [f32])> {
+    let s = inputs[1].data();
+    let b = inputs[2].data();
+    if s.len() < rows || b.len() < rows {
+        return Err(DnnError::ShapeMismatch("scale/bias size mismatch"));
+    }
+    Ok((s, b))
+}
+
+/// `InstanceNormalization`: per-sample, per-channel spatial normalization.
+/// Inputs `[x, scale, bias]`; attribute `epsilon`.
+pub struct InstanceNormalization {
+    epsilon: f32,
+}
+
+impl InstanceNormalization {
+    /// Build a kernel from parsed attributes.
+    pub fn new(attrs: &[Attribute]) -> Self {
+        Self {
+            epsilon: attr_epsilon(attrs),
+        }
+    }
+}
+
+impl Operator for InstanceNormalization {
+    fn op_type(&self) -> &'static str {
+        "InstanceNormalization"
+    }
+    fn infer(&self, inputs: &[Option<Vec<usize>>]) -> Result<Vec<Vec<usize>>> {
+        Ok(vec![inputs[0]
+            .clone()
+            .ok_or(DnnError::Infer("InstanceNormalization input"))?])
+    }
+    fn run(&self, inputs: &[&Tensor], outputs: &mut [Tensor]) -> Result<()> {
+        let (rows, hw) = nchw_rows(inputs[0])?;
+        if hw == 0 {
+            return Ok(());
+        }
+        let (scale, bias) = affine_params(inputs, rows)?;
+        let (xd, od) = (inputs[0].data(), outputs[0].data_mut());
+        for row in 0..rows {
+            let base = row * hw;
+            let mean = xd[base..base + hw].iter().sum::<f32>() / hw as f32;
+            let var = xd[base..base + hw]
+                .iter()
+                .map(|&v| (v - mean) * (v - mean))
+                .sum::<f32>()
+                / hw as f32;
+            let inv = 1.0 / libm::sqrtf(var + self.epsilon);
+            for j in 0..hw {
+                od[base + j] = (xd[base + j] - mean) * inv * scale[row] + bias[row];
+            }
+        }
+        Ok(())
+    }
+}
+
+/// `GroupNormalization`: split channels into groups; normalize per sample and
+/// group. Attributes `num_groups` and `epsilon`. NCHW only.
+pub struct GroupNormalization {
+    num_groups: usize,
+    epsilon: f32,
+}
+
+impl GroupNormalization {
+    /// Build a kernel from parsed attributes.
+    pub fn new(attrs: &[Attribute]) -> Self {
+        Self {
+            num_groups: attr_int(attrs, "num_groups", 1).max(1) as usize,
+            epsilon: attr_epsilon(attrs),
+        }
+    }
+}
+
+impl Operator for GroupNormalization {
+    fn op_type(&self) -> &'static str {
+        "GroupNormalization"
+    }
+    fn infer(&self, inputs: &[Option<Vec<usize>>]) -> Result<Vec<Vec<usize>>> {
+        Ok(vec![inputs[0]
+            .clone()
+            .ok_or(DnnError::Infer("GroupNormalization input"))?])
+    }
+    fn run(&self, inputs: &[&Tensor], outputs: &mut [Tensor]) -> Result<()> {
+        let shape = inputs[0].shape();
+        if shape.len() != 4 {
+            return Err(DnnError::ShapeMismatch(
+                "GroupNormalization expects NCHW rank 4",
+            ));
+        }
+        let (n, c, h, w) = (shape[0], shape[1], shape[2], shape[3]);
+        if c % self.num_groups != 0 || h == 0 || w == 0 {
+            return Err(DnnError::ShapeMismatch(
+                "GroupNormalization: channels not divisible by num_groups",
+            ));
+        }
+        let cpg = c / self.num_groups;
+        let spatial = h * w;
+        let scale = inputs[1].data();
+        let bias = inputs[2].data();
+        if scale.len() < c || bias.len() < c {
+            return Err(DnnError::ShapeMismatch("scale/bias size mismatch"));
+        }
+        let count = cpg * spatial;
+        let (xd, od) = (inputs[0].data(), outputs[0].data_mut());
+        for ni in 0..n {
+            for g in 0..self.num_groups {
+                let base = ((ni * c) + g * cpg) * spatial;
+                let mean = xd[base..base + count].iter().sum::<f32>() / count as f32;
+                let var = xd[base..base + count]
+                    .iter()
+                    .map(|&v| (v - mean) * (v - mean))
+                    .sum::<f32>()
+                    / count as f32;
+                let inv = 1.0 / libm::sqrtf(var + self.epsilon);
+                for ci in 0..cpg {
+                    let ch = g * cpg + ci;
+                    let cb = base + ci * spatial;
+                    for j in 0..spatial {
+                        od[cb + j] = (xd[cb + j] - mean) * inv * scale[ch] + bias[ch];
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// `LRN` (Local Response Normalization), across-channels mode on NCHW:
+/// `y = x / (bias + alpha/size * sum_{c' in window} x_{c'}^2)^beta`.
+pub struct Lrn {
+    size: usize,
+    alpha: f32,
+    beta: f32,
+    bias: f32,
+}
+
+impl Lrn {
+    /// Build a kernel from parsed attributes.
+    pub fn new(attrs: &[Attribute]) -> Self {
+        Self {
+            size: attr_int(attrs, "size", 1).max(1) as usize,
+            alpha: attr(attrs, "alpha").map(|a| a.f).unwrap_or(0.0001),
+            beta: attr(attrs, "beta").map(|a| a.f).unwrap_or(0.75),
+            bias: attr(attrs, "bias").map(|a| a.f).unwrap_or(1.0),
+        }
+    }
+}
+
+impl Operator for Lrn {
+    fn op_type(&self) -> &'static str {
+        "LRN"
+    }
+    fn infer(&self, inputs: &[Option<Vec<usize>>]) -> Result<Vec<Vec<usize>>> {
+        Ok(vec![inputs[0]
+            .clone()
+            .ok_or(DnnError::Infer("LRN input"))?])
+    }
+    fn run(&self, inputs: &[&Tensor], outputs: &mut [Tensor]) -> Result<()> {
+        let shape = inputs[0].shape();
+        if shape.len() != 4 {
+            return Err(DnnError::ShapeMismatch("LRN expects NCHW rank 4"));
+        }
+        let (n, c, spatial) = (shape[0], shape[1], shape[2] * shape[3]);
+        if c == 0 {
+            return Ok(());
+        }
+        let half = (self.size / 2) as isize;
+        let (xd, od) = (inputs[0].data(), outputs[0].data_mut());
+        for ni in 0..n {
+            let cb = ni * c * spatial;
+            for ch in 0..c {
+                let lo = (ch as isize - half).max(0) as usize;
+                let hi = (ch as isize + half).min(c as isize - 1) as usize;
+                for j in 0..spatial {
+                    let mut acc = 0.0f32;
+                    for cc in lo..=hi {
+                        let v = xd[cb + cc * spatial + j];
+                        acc += v * v;
+                    }
+                    od[cb + ch * spatial + j] = xd[cb + ch * spatial + j]
+                        / libm::powf(self.bias + (self.alpha / self.size as f32) * acc, self.beta);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Shape / tensor-manipulation additions
+// ---------------------------------------------------------------------------
+
+/// `Tile`: repeat the input along each axis by the counts in runtime input 1.
+pub struct Tile;
+
+impl Operator for Tile {
+    fn op_type(&self) -> &'static str {
+        "Tile"
+    }
+    fn infer(&self, _inputs: &[Option<Vec<usize>>]) -> Result<Vec<Vec<usize>>> {
+        Err(DnnError::Infer("Tile repeats resolved at run time"))
+    }
+    fn run(&self, inputs: &[&Tensor], outputs: &mut [Tensor]) -> Result<()> {
+        let in_shape = inputs[0].shape().to_vec();
+        let out_shape = outputs[0].shape().to_vec();
+        let rank = out_shape.len();
+        // Strides of the input laid out inside the output (right-aligned).
+        let in_strides: Vec<usize> = {
+            let mut s = alloc::vec![0usize; rank];
+            let off = rank.saturating_sub(in_shape.len());
+            let mut own = alloc::vec![1usize; in_shape.len()];
+            let mut acc = 1usize;
+            for i in (0..in_shape.len()).rev() {
+                own[i] = acc;
+                acc = acc.saturating_mul(in_shape[i]);
+            }
+            s[off..off + in_shape.len()].copy_from_slice(&own);
+            s
+        };
+        let (xd, od) = (inputs[0].data(), outputs[0].data_mut());
+        for (flat, o) in od.iter_mut().enumerate() {
+            let mut rem = flat;
+            let mut src_off = 0usize;
+            for i in (0..rank).rev() {
+                let d = rem % out_shape[i];
+                rem /= out_shape[i];
+                let dim = if i + in_shape.len() >= rank {
+                    in_shape[i + rank - in_shape.len()]
+                } else {
+                    1
+                };
+                if dim > 0 {
+                    src_off += (d % dim) * in_strides[i];
+                }
+            }
+            *o = xd[src_off];
+        }
+        Ok(())
+    }
+}
+
+/// `Expand`: broadcast the input to runtime input 1's shape (NumPy rules).
+pub struct Expand;
+
+impl Operator for Expand {
+    fn op_type(&self) -> &'static str {
+        "Expand"
+    }
+    fn infer(&self, _inputs: &[Option<Vec<usize>>]) -> Result<Vec<Vec<usize>>> {
+        Err(DnnError::Infer("Expand target shape resolved at run time"))
+    }
+    fn run(&self, inputs: &[&Tensor], outputs: &mut [Tensor]) -> Result<()> {
+        let out_shape = outputs[0].shape().to_vec();
+        let rank = out_shape.len();
+        let strides = broadcast_strides(inputs[0].shape(), &out_shape);
+        let (xd, od) = (inputs[0].data(), outputs[0].data_mut());
+        for (flat, o) in od.iter_mut().enumerate() {
+            let mut rem = flat;
+            let mut off = 0usize;
+            for i in (0..rank).rev() {
+                let d = rem % out_shape[i];
+                rem /= out_shape[i];
+                off += d * strides[i];
+            }
+            *o = xd[off];
+        }
+        Ok(())
+    }
+}
+
+/// `ConstantOfShape`: fill a tensor whose shape is given by runtime input 0
+/// with a constant (attribute `value`, default 0).
+pub struct ConstantOfShape {
+    value: f32,
+}
+
+impl ConstantOfShape {
+    /// Build a kernel from parsed attributes.
+    pub fn new(attrs: &[Attribute]) -> Self {
+        let value = attr(attrs, "value")
+            .and_then(|a| a.tensor.as_ref())
+            .and_then(|t| t.raw.first().copied())
+            .or_else(|| attr(attrs, "value").map(|a| a.f))
+            .unwrap_or(0.0);
+        Self { value }
+    }
+}
+
+impl Operator for ConstantOfShape {
+    fn op_type(&self) -> &'static str {
+        "ConstantOfShape"
+    }
+    fn infer(&self, _inputs: &[Option<Vec<usize>>]) -> Result<Vec<Vec<usize>>> {
+        Err(DnnError::Infer("ConstantOfShape resolved at run time"))
+    }
+    fn run(&self, _inputs: &[&Tensor], outputs: &mut [Tensor]) -> Result<()> {
+        for o in outputs[0].data_mut().iter_mut() {
+            *o = self.value;
+        }
+        Ok(())
+    }
+}
+
+/// `Range`: 1-D tensor of evenly spaced values from runtime scalar inputs
+/// `start`, `limit`, `delta`.
+pub struct Range;
+
+impl Operator for Range {
+    fn op_type(&self) -> &'static str {
+        "Range"
+    }
+    fn infer(&self, _inputs: &[Option<Vec<usize>>]) -> Result<Vec<Vec<usize>>> {
+        Err(DnnError::Infer("Range bounds resolved at run time"))
+    }
+    fn run(&self, inputs: &[&Tensor], outputs: &mut [Tensor]) -> Result<()> {
+        let start = inputs[0].data()[0];
+        let limit = inputs[1].data()[0];
+        let delta = inputs[2].data()[0];
+        if delta == 0.0 {
+            return Err(DnnError::ValueError("Range: delta must be non-zero"));
+        }
+        // The executor sizes the output from the same closed-form count;
+        // recompute it defensively and fail rather than emit a partial range.
+        let count = (libm::ceilf((limit - start) / delta).max(0.0)) as usize;
+        if outputs[0].numel() != count {
+            return Err(DnnError::ShapeMismatch("Range: output size mismatch"));
+        }
+        for (i, o) in outputs[0].data_mut().iter_mut().enumerate() {
+            *o = start + i as f32 * delta;
+        }
+        Ok(())
+    }
+}
+
+/// Reduction applied when scattering duplicate indices.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ScatterReduction {
+    /// Overwrite (`reduction = "none"`).
+    None,
+    /// Add into the existing value (`"add"`).
+    Add,
+    /// Multiply into the existing value (`"mul"`).
+    Mul,
+}
+
+/// `ScatterElements` (also accepted under the legacy alias `Scatter`):
+/// replace slices of `data` selected by `indices` with `updates`, along
+/// `axis`. Attribute `reduction` selects replacement (`"none"`), accumulation
+/// (`"add"`), or multiplication (`"mul"`).
+pub struct ScatterElements {
+    axis: i64,
+    reduction: ScatterReduction,
+}
+
+impl ScatterElements {
+    /// Build a kernel from parsed attributes.
+    pub fn new(attrs: &[Attribute]) -> Self {
+        let reduction = match attr(attrs, "reduction").map(|a| a.s.as_str()) {
+            Some("add") => ScatterReduction::Add,
+            Some("mul") => ScatterReduction::Mul,
+            _ => ScatterReduction::None,
+        };
+        Self {
+            axis: attr_int(attrs, "axis", 0),
+            reduction,
+        }
+    }
+}
+
+impl Operator for ScatterElements {
+    fn op_type(&self) -> &'static str {
+        "ScatterElements"
+    }
+    fn infer(&self, inputs: &[Option<Vec<usize>>]) -> Result<Vec<Vec<usize>>> {
+        Ok(vec![inputs[0]
+            .clone()
+            .ok_or(DnnError::Infer("ScatterElements data"))?])
+    }
+    fn run(&self, inputs: &[&Tensor], outputs: &mut [Tensor]) -> Result<()> {
+        let data = inputs[0];
+        let indices = inputs[1];
+        let updates = inputs[2];
+        let rank = data.rank();
+        let axis_raw = if self.axis < 0 {
+            self.axis + rank as i64
+        } else {
+            self.axis
+        };
+        if axis_raw < 0 || axis_raw as usize >= rank {
+            return Err(DnnError::ShapeMismatch("ScatterElements: bad axis"));
+        }
+        let axis = axis_raw as usize;
+        if indices.shape() != updates.shape() {
+            return Err(DnnError::ShapeMismatch(
+                "ScatterElements: indices/updates shapes differ",
+            ));
+        }
+        outputs[0].data_mut().copy_from_slice(data.data());
+        let idx_shape = indices.shape().to_vec();
+        let dim_axis = data.shape()[axis] as i64;
+        let out_strides = outputs[0].strides().to_vec();
+        let idx_strides: Vec<usize> = {
+            let mut s = alloc::vec![1usize; rank];
+            for i in (0..rank.saturating_sub(1)).rev() {
+                s[i] = s[i + 1] * idx_shape[i + 1];
+            }
+            s
+        };
+        let total: usize = idx_shape.iter().product();
+        let (id, ud, od) = (indices.data(), updates.data(), outputs[0].data_mut());
+        for flat in 0..total {
+            // Decode flat index into coordinates of the indices/updates tensor
+            // and the matching source offset into it.
+            let mut rem = flat;
+            let mut src_off = 0usize;
+            let mut coords = alloc::vec![0usize; rank];
+            for i in (0..rank).rev() {
+                let d = rem % idx_shape[i];
+                rem /= idx_shape[i];
+                coords[i] = d;
+                src_off += d * idx_strides[i];
+            }
+            let raw = id[src_off];
+            if !raw.is_finite() {
+                return Err(DnnError::ValueError("ScatterElements: non-finite index"));
+            }
+            let idx_val = raw as i64;
+            let coord = if idx_val < 0 {
+                idx_val + dim_axis
+            } else {
+                idx_val
+            };
+            if coord < 0 || coord >= dim_axis {
+                return Err(DnnError::ValueError("ScatterElements: index out of range"));
+            }
+            let mut dst = 0usize;
+            for i in 0..rank {
+                let d = if i == axis { coord as usize } else { coords[i] };
+                dst += d * out_strides[i];
+            }
+            od[dst] = match self.reduction {
+                ScatterReduction::None => ud[src_off],
+                ScatterReduction::Add => od[dst] + ud[src_off],
+                ScatterReduction::Mul => od[dst] * ud[src_off],
+            };
+        }
+        Ok(())
+    }
 }
 
 /// Build a kernel for `op_type` from parsed attributes.
@@ -2503,10 +3271,44 @@ pub fn build(op_type: &str, attrs: &[Attribute]) -> Result<alloc::boxed::Box<dyn
         "Div" => Box::new(BinaryElementwise::new(BinaryKind::Div)),
         "Min" => Box::new(BinaryElementwise::new(BinaryKind::Min)),
         "Max" => Box::new(BinaryElementwise::new(BinaryKind::Max)),
+        "Pow" => Box::new(BinaryElementwise::new(BinaryKind::Pow)),
         "Clip" => Box::new(Clip::new(attrs)),
+        // Unary elementwise ops / remaining activations.
+        "Neg" => Box::new(UnaryElementwise::new(UnaryKind::Neg)),
+        "Abs" => Box::new(UnaryElementwise::new(UnaryKind::Abs)),
+        "Tanh" => Box::new(UnaryElementwise::new(UnaryKind::Tanh)),
+        "Elu" => {
+            let alpha = attr(attrs, "alpha").map(|a| a.f).unwrap_or(1.0);
+            Box::new(UnaryElementwise::new(UnaryKind::Elu(alpha)))
+        }
+        "Selu" => {
+            let alpha = attr(attrs, "alpha").map(|a| a.f).unwrap_or(1.673_263_2);
+            let gamma = attr(attrs, "gamma").map(|a| a.f).unwrap_or(1.050_701);
+            Box::new(UnaryElementwise::new(UnaryKind::Selu(alpha, gamma)))
+        }
+        "Celu" => {
+            let alpha = attr(attrs, "alpha").map(|a| a.f).unwrap_or(1.0);
+            Box::new(UnaryElementwise::new(UnaryKind::Celu(alpha)))
+        }
+        "HardSigmoid" => {
+            let alpha = attr(attrs, "alpha").map(|a| a.f).unwrap_or(0.2);
+            let beta = attr(attrs, "beta").map(|a| a.f).unwrap_or(0.5);
+            Box::new(UnaryElementwise::new(UnaryKind::HardSigmoid(alpha, beta)))
+        }
+        "Softplus" => Box::new(UnaryElementwise::new(UnaryKind::Softplus)),
+        "Softsign" => Box::new(UnaryElementwise::new(UnaryKind::Softsign)),
+        "ThresholdedRelu" => {
+            let alpha = attr(attrs, "alpha").map(|a| a.f).unwrap_or(1.0);
+            Box::new(UnaryElementwise::new(UnaryKind::ThresholdedRelu(alpha)))
+        }
+        "Gelu" => Box::new(UnaryElementwise::new(UnaryKind::Gelu)),
+        "PRelu" => Box::new(Prelu),
         // Reductions.
         "ReduceSum" => Box::new(Reduce::new(ReduceKind::Sum, attrs)),
         "ReduceMean" => Box::new(Reduce::new(ReduceKind::Mean, attrs)),
+        "ReduceMax" => Box::new(Reduce::new(ReduceKind::Max, attrs)),
+        "ReduceMin" => Box::new(Reduce::new(ReduceKind::Min, attrs)),
+        "ReduceProd" => Box::new(Reduce::new(ReduceKind::Prod, attrs)),
         // Shape / tensor-manipulation ops.
         "Shape" => Box::new(Shape),
         "Gather" => Box::new(Gather::new(attrs)),
@@ -2515,6 +3317,17 @@ pub fn build(op_type: &str, attrs: &[Attribute]) -> Result<alloc::boxed::Box<dyn
         "Flatten" => Box::new(Flatten::new(attrs)),
         "Split" => Box::new(Split::new(attrs)),
         "Cast" => Box::new(Cast::new(attrs)?),
+        // Remaining normalization ops.
+        "LayerNormalization" => Box::new(LayerNormalization::new(attrs)),
+        "InstanceNormalization" => Box::new(InstanceNormalization::new(attrs)),
+        "GroupNormalization" => Box::new(GroupNormalization::new(attrs)),
+        "LRN" => Box::new(Lrn::new(attrs)),
+        // Shape / tensor-manipulation additions.
+        "Tile" => Box::new(Tile),
+        "Expand" => Box::new(Expand),
+        "ConstantOfShape" => Box::new(ConstantOfShape::new(attrs)),
+        "Range" => Box::new(Range),
+        "ScatterElements" | "Scatter" => Box::new(ScatterElements::new(attrs)),
         // Quantization (INT8) — CPU-only; the GPU backend falls back.
         "QuantizeLinear" => Box::new(QuantizeLinear),
         "DequantizeLinear" => Box::new(DequantizeLinear),
@@ -2831,7 +3644,7 @@ impl Operator for Cast {
                     .iter_mut()
                     .zip(inputs[0].data().iter())
                 {
-                    *o = v.trunc();
+                    *o = libm::truncf(v);
                 }
             }
             _ => {
@@ -3423,6 +4236,294 @@ mod tests {
                 ((*o - 128.0) * step - e).abs() <= step / 2.0 + 1e-4,
                 "kernel={o} ref={e}"
             );
+        }
+    }
+
+    fn fattr(name: &str, v: f32) -> Attribute {
+        let mut a = attr(name, &[]);
+        a.f = v;
+        a
+    }
+
+    fn sattr(name: &str, s: &str) -> Attribute {
+        let mut a = attr(name, &[]);
+        a.s = s.to_string();
+        a
+    }
+
+    fn f32_tensor(shape: &[usize], data: Vec<f32>) -> Tensor {
+        Tensor::from_data(DataType::Float, shape, data).unwrap()
+    }
+
+    #[test]
+    fn pow_neg_abs_elementwise() {
+        let x = f32_tensor(&[3], vec![2.0, -3.0, 4.0]);
+        let p = f32_tensor(&[3], vec![2.0, 2.0, 0.5]);
+
+        let mut outs = [Tensor::new(DataType::Float, &[3])];
+        BinaryElementwise::new(BinaryKind::Pow)
+            .run(&[&x, &p], &mut outs)
+            .unwrap();
+        assert_eq!(outs[0].data(), &[4.0, 9.0, 2.0]);
+
+        let mut outs = [Tensor::new(DataType::Float, &[3])];
+        UnaryElementwise::new(UnaryKind::Neg)
+            .run(&[&x], &mut outs)
+            .unwrap();
+        assert_eq!(outs[0].data(), &[-2.0, 3.0, -4.0]);
+
+        let mut outs = [Tensor::new(DataType::Float, &[3])];
+        UnaryElementwise::new(UnaryKind::Abs)
+            .run(&[&x], &mut outs)
+            .unwrap();
+        assert_eq!(outs[0].data(), &[2.0, 3.0, 4.0]);
+    }
+
+    #[test]
+    fn reduce_max_min_prod() {
+        let op = Reduce::new(ReduceKind::Max, &[]);
+        let x = f32_tensor(&[2, 3], vec![1.0, 5.0, 3.0, -2.0, 4.0, 0.5]);
+        // Reduce over all axes with keepdims -> [1, 1].
+        let shapes = op.infer(&[Some(vec![2, 3])]).unwrap();
+        assert_eq!(shapes, vec![vec![1, 1]]);
+        let mut outs = [Tensor::new(DataType::Float, &[1, 1])];
+        op.run(&[&x], &mut outs).unwrap();
+        assert!((outs[0].data()[0] - 5.0).abs() < 1e-6);
+
+        let op = Reduce::new(ReduceKind::Min, &[]);
+        let mut outs = [Tensor::new(DataType::Float, &[1, 1])];
+        op.run(&[&x], &mut outs).unwrap();
+        assert!((outs[0].data()[0] - (-2.0)).abs() < 1e-6);
+
+        let op = Reduce::new(ReduceKind::Prod, &[]);
+        let mut outs = [Tensor::new(DataType::Float, &[1, 1])];
+        op.run(&[&x], &mut outs).unwrap();
+        let want = 1.0 * 5.0 * 3.0 * -2.0 * 4.0 * 0.5;
+        assert!((outs[0].data()[0] - want).abs() < 1e-4);
+    }
+
+    #[test]
+    fn activations_tanh_elu_gelu_hardsigmoid() {
+        let x = f32_tensor(&[2], vec![0.0, 1.0]);
+        let mut outs = [Tensor::new(DataType::Float, &[2])];
+        UnaryElementwise::new(UnaryKind::Tanh)
+            .run(&[&x], &mut outs)
+            .unwrap();
+        assert_eq!(outs[0].data()[0], 0.0);
+        assert!((outs[0].data()[1] - 1.0f32.tanh()).abs() < 1e-6);
+
+        let elu = UnaryElementwise::new(UnaryKind::Elu(1.0));
+        let xn = f32_tensor(&[2], vec![1.0, -1.0]);
+        let mut outs = [Tensor::new(DataType::Float, &[2])];
+        elu.run(&[&xn], &mut outs).unwrap();
+        assert!((outs[0].data()[0] - 1.0).abs() < 1e-6);
+        // ELU(-1) = alpha * (exp(-1) - 1).
+        assert!((outs[0].data()[1] - (-1.0f32).exp_m1()).abs() < 1e-6);
+
+        // Gelu(0) == 0; Gelu is ~linear for large positive inputs.
+        let g = UnaryElementwise::new(UnaryKind::Gelu);
+        let mut outs = [Tensor::new(DataType::Float, &[2])];
+        g.run(&[&f32_tensor(&[2], vec![0.0, 10.0])], &mut outs)
+            .unwrap();
+        assert!(outs[0].data()[0].abs() < 1e-6);
+        assert!((outs[0].data()[1] - 10.0).abs() < 0.1);
+
+        // HardSigmoid with alpha=0.2 beta=0.5: h(0)=0.5, clamps at 0/1.
+        let hs = UnaryElementwise::new(UnaryKind::HardSigmoid(0.2, 0.5));
+        let mut outs = [Tensor::new(DataType::Float, &[3])];
+        hs.run(&[&f32_tensor(&[3], vec![0.0, -10.0, 10.0])], &mut outs)
+            .unwrap();
+        assert_eq!(outs[0].data(), &[0.5, 0.0, 1.0]);
+    }
+
+    #[test]
+    fn prelu_channel_slopes() {
+        let op = Prelu;
+        // NCHW with C=2, per-channel slopes [1, 2].
+        let x = f32_tensor(&[1, 2, 1, 2], vec![1.0, -2.0, 3.0, -4.0]);
+        let slope = f32_tensor(&[2, 1, 1], vec![1.0, 2.0]);
+        let shapes = op
+            .infer(&[Some(vec![1, 2, 1, 2]), Some(vec![2, 1, 1])])
+            .unwrap();
+        assert_eq!(shapes, vec![vec![1, 2, 1, 2]]);
+        let mut outs = [Tensor::new(DataType::Float, &[1, 2, 1, 2])];
+        op.run(&[&x, &slope], &mut outs).unwrap();
+        assert_eq!(outs[0].data(), &[1.0, -2.0, 3.0, -8.0]);
+    }
+
+    #[test]
+    fn layer_normalization_zero_mean_unit_var() {
+        let op = LayerNormalization::new(&[]);
+        let x = f32_tensor(&[2, 4], (0..8).map(|i| i as f32).collect());
+        let scale = f32_tensor(&[4], vec![1.0; 4]);
+        let mut outs = [Tensor::new(DataType::Float, &[2, 4])];
+        op.run(&[&x, &scale], &mut outs).unwrap();
+        for row in 0..2 {
+            let r = &outs[0].data()[row * 4..row * 4 + 4];
+            let mean = r.iter().sum::<f32>() / 4.0;
+            assert!(mean.abs() < 1e-5);
+            let var = r.iter().map(|v| v * v).sum::<f32>() / 4.0;
+            assert!((var - 1.0).abs() < 1e-2, "var={var}");
+        }
+    }
+
+    #[test]
+    fn instance_and_group_normalization() {
+        let inst = InstanceNormalization::new(&[]);
+        // One sample, two channels, 2x2 spatial.
+        let x = f32_tensor(&[1, 2, 2, 2], (0..8).map(|i| i as f32).collect());
+        let scale = f32_tensor(&[2], vec![1.0, 1.0]);
+        let bias = f32_tensor(&[2], vec![0.0, 0.0]);
+        let mut outs = [Tensor::new(DataType::Float, &[1, 2, 2, 2])];
+        inst.run(&[&x, &scale, &bias], &mut outs).unwrap();
+        for ch in 0..2 {
+            let r = &outs[0].data()[ch * 4..ch * 4 + 4];
+            let mean = r.iter().sum::<f32>() / 4.0;
+            assert!(mean.abs() < 1e-5, "ch{ch} mean={mean}");
+        }
+
+        let grp = GroupNormalization::new(&[attr("num_groups", &[1])]);
+        let mut outs = [Tensor::new(DataType::Float, &[1, 2, 2, 2])];
+        grp.run(&[&x, &scale, &bias], &mut outs).unwrap();
+        let mean: f32 = outs[0].data().iter().sum::<f32>() / 8.0;
+        assert!(mean.abs() < 1e-5, "group mean={mean}");
+    }
+
+    #[test]
+    fn lrn_divides_by_local_energy() {
+        let mut size_attr = attr("size", &[]);
+        size_attr.i = 3;
+        let op = Lrn::new(&[size_attr, fattr("alpha", 1.0)]);
+        let x = f32_tensor(&[1, 3, 1, 1], vec![1.0, 2.0, 3.0]);
+        let mut outs = [Tensor::new(DataType::Float, &[1, 3, 1, 1])];
+        op.run(&[&x], &mut outs).unwrap();
+        // Center channel window covers all three: denom=(1+(1+4+9)/3)^0.75.
+        let expected_center = 2.0 / (1.0 + 14.0f32 / 3.0).powf(0.75);
+        assert!((outs[0].data()[1] - expected_center).abs() < 1e-5);
+    }
+
+    #[test]
+    fn tile_repeats_each_axis() {
+        let op = Tile;
+        let x = f32_tensor(&[2, 1], vec![1.0, 2.0]);
+        let repeats = Tensor::from_data(DataType::Int64, &[2], vec![2.0, 3.0]).unwrap();
+        let mut outs = [Tensor::new(DataType::Float, &[4, 3])];
+        op.run(&[&x, &repeats], &mut outs).unwrap();
+        assert_eq!(outs[0].shape(), &[4, 3]);
+        for r in 0..4 {
+            for c in 0..3 {
+                // ONNX Tile uses modulo repetition along each axis.
+                let want = if r % 2 == 0 { 1.0 } else { 2.0 };
+                assert_eq!(outs[0].data()[r * 3 + c], want);
+            }
+        }
+    }
+
+    #[test]
+    fn expand_broadcasts() {
+        let op = Expand;
+        let x = f32_tensor(&[1, 3], vec![7.0, 8.0, 9.0]);
+        let target = Tensor::from_data(DataType::Int64, &[2], vec![2.0, 3.0]).unwrap();
+        let mut outs = [Tensor::new(DataType::Float, &[2, 3])];
+        op.run(&[&x, &target], &mut outs).unwrap();
+        assert_eq!(outs[0].data(), &[7.0, 8.0, 9.0, 7.0, 8.0, 9.0]);
+    }
+
+    #[test]
+    fn constant_of_shape_fills_value() {
+        let op = ConstantOfShape::new(&[]);
+        let shape_in = Tensor::from_data(DataType::Int64, &[2], vec![2.0, 2.0]).unwrap();
+        let mut outs = [Tensor::new(DataType::Float, &[2, 2])];
+        op.run(&[&shape_in], &mut outs).unwrap();
+        assert!(outs[0].data().iter().all(|&v| v == 0.0));
+
+        let op = ConstantOfShape::new(&[fattr("value", 5.0)]);
+        let mut outs = [Tensor::new(DataType::Float, &[2, 2])];
+        op.run(&[&shape_in], &mut outs).unwrap();
+        assert!(outs[0].data().iter().all(|&v| v == 5.0));
+    }
+
+    #[test]
+    fn range_start_limit_delta() {
+        let op = Range;
+        let start = f32_tensor(&[], vec![3.0]);
+        let limit = f32_tensor(&[], vec![10.0]);
+        let delta = f32_tensor(&[], vec![2.0]);
+        let mut outs = [Tensor::new(DataType::Float, &[4])];
+        op.run(&[&start, &limit, &delta], &mut outs).unwrap();
+        assert_eq!(outs[0].data(), &[3.0, 5.0, 7.0, 9.0]);
+
+        // Zero delta is an error, not a panic or infinite loop.
+        let zero = f32_tensor(&[], vec![0.0]);
+        let mut outs = [Tensor::new(DataType::Float, &[4])];
+        assert!(op.run(&[&start, &limit, &zero], &mut outs).is_err());
+    }
+
+    #[test]
+    fn scatter_elements_overwrite_add_and_bounds() {
+        let data = f32_tensor(&[4], vec![0.0; 4]);
+        let idx = Tensor::from_data(DataType::Int64, &[2], vec![1.0, 3.0]).unwrap();
+        let upd = f32_tensor(&[2], vec![10.0, 20.0]);
+
+        let op = ScatterElements::new(&[]);
+        let mut outs = [Tensor::new(DataType::Float, &[4])];
+        op.run(&[&data, &idx, &upd], &mut outs).unwrap();
+        assert_eq!(outs[0].data(), &[0.0, 10.0, 0.0, 20.0]);
+
+        // Duplicate indices with reduction="add" accumulate.
+        let op = ScatterElements::new(&[sattr("reduction", "add")]);
+        let idx_dup = Tensor::from_data(DataType::Int64, &[2], vec![2.0, 2.0]).unwrap();
+        let mut outs = [Tensor::new(DataType::Float, &[4])];
+        op.run(&[&data, &idx_dup, &upd], &mut outs).unwrap();
+        assert_eq!(outs[0].data(), &[0.0, 0.0, 30.0, 0.0]);
+
+        // Negative index resolves from the end.
+        let op = ScatterElements::new(&[]);
+        let idx_neg = Tensor::from_data(DataType::Int64, &[1], vec![-1.0]).unwrap();
+        let upd_one = f32_tensor(&[1], vec![7.0]);
+        let mut outs = [Tensor::new(DataType::Float, &[4])];
+        op.run(&[&data, &idx_neg, &upd_one], &mut outs).unwrap();
+        assert_eq!(outs[0].data(), &[0.0, 0.0, 0.0, 7.0]);
+
+        // Out-of-range index must error, not panic.
+        let idx_bad = Tensor::from_data(DataType::Int64, &[1], vec![9.0]).unwrap();
+        let mut outs = [Tensor::new(DataType::Float, &[4])];
+        assert!(ScatterElements::new(&[])
+            .run(&[&data, &idx_bad, &upd_one], &mut outs)
+            .is_err());
+    }
+
+    #[test]
+    fn build_dispatch_accepts_new_ops() {
+        for name in [
+            "Pow",
+            "Neg",
+            "Abs",
+            "Tanh",
+            "Elu",
+            "Selu",
+            "Celu",
+            "HardSigmoid",
+            "Softplus",
+            "Softsign",
+            "ThresholdedRelu",
+            "Gelu",
+            "PRelu",
+            "ReduceMax",
+            "ReduceMin",
+            "ReduceProd",
+            "LayerNormalization",
+            "InstanceNormalization",
+            "GroupNormalization",
+            "LRN",
+            "Tile",
+            "Expand",
+            "ConstantOfShape",
+            "Range",
+            "ScatterElements",
+            "Scatter",
+        ] {
+            assert!(build(name, &[]).is_ok(), "{name} not registered");
         }
     }
 }
