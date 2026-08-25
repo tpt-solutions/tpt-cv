@@ -9,11 +9,11 @@ all depend on it, so `tpt-cv-core` must land on crates.io first.
 
 | Crate | Version | Status | Published (UTC) | Notes |
 |---|---|---|---|---|
-| `tpt-cv-core` | 0.1.0 | pending | — | Publish first — the others depend on it. |
-| `tpt-cv-filter` | 0.1.0 | pending | — | Depends on `tpt-cv-core`. |
-| `tpt-cv-feature` | 0.1.0 | pending | — | Depends on `tpt-cv-core`. |
-| `tpt-cv-geo` | 0.1.0 | pending | — | Depends on `tpt-cv-core`. |
-| `tpt-cv-dnn` | 0.1.0 | pending | — | Depends on `tpt-cv-core`. |
+| `tpt-cv-core` | 0.1.0 | published | 2026-08-26 | https://crates.io/crates/tpt-cv-core |
+| `tpt-cv-filter` | 0.1.0 | published | 2026-08-26 | https://crates.io/crates/tpt-cv-filter |
+| `tpt-cv-feature` | 0.1.0 | published | 2026-08-26 | https://crates.io/crates/tpt-cv-feature |
+| `tpt-cv-geo` | 0.1.0 | published | 2026-08-26 | https://crates.io/crates/tpt-cv-geo |
+| `tpt-cv-dnn` | 0.1.0 | published | 2026-08-26 | https://crates.io/crates/tpt-cv-dnn |
 
 ## Status values
 
@@ -36,3 +36,5 @@ all depend on it, so `tpt-cv-core` must land on crates.io first.
 ## History
 
 - 2026-08-26: table created ahead of the first publish attempt.
+- 2026-08-26: all five crates (`tpt-cv-core`, `tpt-cv-filter`, `tpt-cv-feature`,
+  `tpt-cv-geo`, `tpt-cv-dnn`) published to crates.io at 0.1.0, in that order.

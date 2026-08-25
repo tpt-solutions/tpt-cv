@@ -134,7 +134,7 @@ A Pure Rust, Modular, Zero-Copy Computer Vision Framework. TPT Solutions. Dual-l
 - [x] `no_std` compliance verified with a real build check against an embedded target (ARM Cortex-M) for `tpt-cv-core`/`tpt-cv-filter` — *Done:* `build (no_std core)` and `build (no_std filter)` jobs in CI target `thumbv7em-none-eabihf`.
 - [x] Full public API documentation pass (`cargo doc`) across all 5 crates — *Done:* `cargo doc --no-deps --workspace` is warning-free (fixed 2 broken intra-doc links in `session.rs`).
 - [x] `ARCHITECTURE.md` finalized; write an OpenCV→tpt-cv migration cheat sheet (common function mappings) — *Done:* DNN pipeline + migration sections appended to `ARCHITECTURE.md`; `docs/migrating-from-opencv.md` added with `cv::` → `tpt-cv` mappings.
-- [ ] Publish all 5 crates to crates.io under TPT Solutions — *BLOCKED (external):* requires TPT Solutions crates.io credentials and final API sign-off.
+- [x] Publish all 5 crates to crates.io under TPT Solutions — *Done: `tpt-cv-core`, `tpt-cv-filter`, `tpt-cv-feature`, `tpt-cv-geo`, `tpt-cv-dnn` all published at 0.1.0 on 2026-08-26; see [`publish.md`](publish.md).*
 - [ ] Tag `v1.0.0` — *BLOCKED (external):* requires the v1.0 API sign-off + publish above.
 - [ ] Publish MVP1 (WASM document/barcode scanner) to GitHub Pages — *BLOCKED (external):* depends on the live-browser milestone (manual) + a Pages deploy workflow.
 - [ ] Publish MVP2 (defect inspector) demo binary/source alongside release notes — *BLOCKED (external):* depends on the v1.0 tag/publish above.
