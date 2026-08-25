@@ -1,0 +1,12 @@
+# Build configuration for the document-scanner WASM demo.
+#
+# Enables the `simd128` target feature so the `portable-simd` fast paths in
+# `tpt-cv-core`/`tpt-cv-filter` lower to WebAssembly 128-bit SIMD instructions,
+# giving the browser demo a no-GPU performance story (the `wasm32` target has
+# no GPU compute path).
+#
+# Build with:
+#   cargo +nightly build --target wasm32-unknown-unknown
+# (`portable-simd` is nightly-only; scalar fallbacks keep stable builds working.)
+[target.wasm32-unknown-unknown]
+rustflags = ["-C", "target-feature=+simd128"]

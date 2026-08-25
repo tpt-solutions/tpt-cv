@@ -16,6 +16,30 @@ cd demos/document-scanner-wasm
 trunk serve
 ```
 
+### WASM SIMD (`simd128`)
+
+This demo ships a `.cargo/config.toml` that enables the `simd128`
+target feature, so the `portable-simd` fast paths in `tpt-cv-core` /
+`tpt-cv-filter` compile down to WebAssembly 128-bit SIMD instructions — a
+real no-GPU performance story that OpenCV.js can't cleanly match.
+`portable-simd` is nightly-only, so build with:
+
+```sh
+cargo +nightly build --target wasm32-unknown-unknown
+```
+
+Stable toolchains still work via the always-present scalar fallbacks
+(the config's `target-feature` is simply ignored there).
+
+### Frame ingestion
+
+Frames enter the pipeline through the shared demo-layer
+[`frame-source`](../frame-source) crate (`CameraFrameSource`, a pull-style
+adapter over the JS frame-grab callback). See `frame_source::FrameSource`
+for plugging in other backends (recorded sequences, future serial/USB
+transports).
+
+
 Open the printed `http://127.0.0.1:8080` URL. Allow camera access when prompted.
 
 ## What it does

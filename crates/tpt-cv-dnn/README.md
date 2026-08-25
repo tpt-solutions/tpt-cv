@@ -69,12 +69,38 @@ NCHW↔NHWC layout conversion, and `max_abs_diff` for parity testing.
 ### `ops` — operator kernels
 
 A pragmatic ONNX subset, implemented CPU-first with an optional `portable-simd`
-fast path: `Relu`, `LeakyRelu`, `Sigmoid`, `Conv` (groups, dilation, pads,
-auto_pad), `MaxPool` / `AveragePool`, `BatchNormalization`, `Gemm`, `MatMul`
-(numpy-broadcast semantics), `Softmax`, `Reshape`, `Transpose`, `Concat`,
-`Slice`, `Resize` (nearest/linear), and `NonMaxSuppression`. Each kernel
-implements the `Operator` trait (compute + static shape inference) so the graph
-executor treats them uniformly.
+fast path: activations (`Relu`, `LeakyRelu`, `Sigmoid`, plus a shared unary
+kernel for `Neg`, `Abs`, `Tanh`, `Elu`, `Selu`, `Celu`, `HardSigmoid`,
+`Softplus`, `Softsign`, `ThresholdedRelu`, `Gelu`; `PRelu` with broadcastable
+slopes), `Conv` (groups, dilation, pads, `auto_pad`), `MaxPool` /
+`AveragePool`, `BatchNormalization` / `LayerNormalization` /
+`InstanceNormalization` / `GroupNormalization` / `LRN`, `Gemm`, `MatMul`,
+`MatMulInteger`, `Softmax`, `Pow`, reductions (`ReduceSum`/`Mean`/`Max`/`Min`/
+`Prod` with `axes`/`keepdims`/`noop_with_empty_axes`), shape/tensor ops
+(`Reshape`, `Transpose`, `Concat`, `Slice`, `Tile`, `Expand`,
+`ConstantOfShape`, `Range`, `ScatterElements`, `Gather`), `Resize`
+(nearest/linear), `NonMaxSuppression`, INT8 quantization ops, control flow
+(`If`/`Loop`/`Scan`), and recurrent ops (`RNN`/`GRU`/`LSTM`). Each kernel implements the `Operator`
+trait (compute + static shape inference; runtime-shaped nodes resolve outputs
+per node in the executor) so the graph executor treats them uniformly.
+
+### `ops_control` / `ops_recurrent` — control flow & recurrence
+
+`If`, `Loop`, and `Scan` carry nested sub-graphs in their attributes; these are
+compiled to `Graph`s at model-build time and executed on CPU at run time via a
+dynamic-output path (loop trip counts are capped so malformed models surface as
+errors rather than hangs or panics). `RNN`, `GRU`, and `LSTM` implement the
+ONNX recurrent family over `[seq_length, batch_size, ...]` inputs with forward,
+reverse, and bidirectional traversal, ONNX-default gate activations, GRU
+`reset_after` bias layouts, both `linear_before_reset` variants, and optional
+LSTM peepholes.
+
+### `attention` — transformer primitives
+
+`scaled_dot_product_attention` (batched, numerically stable row softmax) and
+`multi_head_attention` (QKV/output projections with optional biases) built from
+the runtime's own kernels — a CPU reference path for ViT/DETR-class graphs that
+decompose attention into primitive ops.
 
 ### `graph` — the inference graph
 
@@ -108,13 +134,18 @@ shape mismatches, inference failures, and device errors — implements
 
 | Op                  | Notes                                              |
 |---------------------|----------------------------------------------------|
-| `Relu` / `LeakyRelu` / `Sigmoid` | activations                          |
+| `Relu` / `LeakyRelu` / `Sigmoid` + unary activations | `Tanh`, `Elu`, `Selu`, `Celu`, `HardSigmoid`, `Softplus`, `Softsign`, `ThresholdedRelu`, `Gelu`; `PRelu` |
 | `Conv`              | NCHW, groups, dilation, `auto_pad`, optional bias |
+| `ConvTranspose`     | NCHW, strides/pads/output-shape variants           |
 | `MaxPool` / `AveragePool` | NCHW, `ceil_mode`                      |
-| `BatchNormalization`| inference mode                                     |
-| `Gemm` / `MatMul`   | `transA/B`, numpy broadcast                        |
+| `BatchNormalization` / `LayerNormalization` / `InstanceNormalization` / `GroupNormalization` / `LRN` | inference mode |
+| `Gemm` / `MatMul` / `MatMulInteger` | `transA/B`, numpy broadcast; integer matmul with per-row/column zero points |
 | `Softmax`           | axis-aware                                         |
-| `Reshape` / `Transpose` / `Concat` / `Slice` | shape ops              |
+| `Reshape` / `Transpose` / `Concat` / `Slice` / `Tile` / `Expand` / `ConstantOfShape` / `Range` / `ScatterElements` / `Gather` | shape & tensor manipulation |
+| `ReduceSum` / `ReduceMean` / `ReduceMax` / `ReduceMin` / `ReduceProd` | axes/`keepdims`/`noop_with_empty_axes` |
+| `If` / `Loop` / `Scan` | nested sub-graphs, dynamic-output execution      |
+| `RNN` / `GRU` / `LSTM` | forward/reverse/bidirectional, peepholes (LSTM) |
+| `QuantizeLinear` / `DequantizeLinear` / `QLinearConv` | INT8, per-axis scales, groups |
 | `Resize`            | nearest / linear, `scales` or `sizes`              |
 | `NonMaxSuppression` | detection post-processing                          |
 

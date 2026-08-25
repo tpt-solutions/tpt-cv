@@ -36,9 +36,9 @@ devices. `tpt-cv` is memory-safe, permissively licensed, and universally deploya
 |-------|-------------|
 | [`tpt-cv-core`](crates/tpt-cv-core) | Zero-copy image buffers, color spaces (RGB/BGR/Gray/HSV/YUV/YCbCr/Lab), pixel math (`no_std`, ARM/embedded verified) |
 | [`tpt-cv-filter`](crates/tpt-cv-filter) | Separable convolutions, blurs, Sobel/Scharr, Canny, bilateral, median, Hough, adaptive threshold, morphology (`no_std`, SIMD) |
-| [`tpt-cv-feature`](crates/tpt-cv-feature) | FAST corner detector, ORB descriptors, brute-force + LSH matching, Lucas-Kanade optical flow, pose-from-matches |
+| [`tpt-cv-feature`](crates/tpt-cv-feature) | FAST corner detector, ORB descriptors, brute-force + LSH matching, single- and pyramidal Lucas-Kanade optical flow, pose-from-matches |
 | [`tpt-cv-geo`](crates/tpt-cv-geo) | Homography/perspective warp, pinhole camera model, lens distortion, epipolar geometry, PnP solver |
-| [`tpt-cv-dnn`](crates/tpt-cv-dnn) | Clean-room ONNX inference runtime, CPU SIMD + `wgpu` GPU, INT8 quantization, numeric parity vs. reference |
+| [`tpt-cv-dnn`](crates/tpt-cv-dnn) | Clean-room ONNX inference runtime, CPU SIMD + `wgpu` GPU, INT8 quantization, control-flow (`If`/`Loop`/`Scan`) & recurrent (`RNN`/`GRU`/`LSTM`) ops, transformer attention primitives, numeric parity vs. reference |
 
 ## Demos
 
@@ -49,6 +49,9 @@ devices. `tpt-cv` is memory-safe, permissively licensed, and universally deploya
 - [`defect-inspector`](demos/defect-inspector) — high-throughput edge defect
   inspector over a simulated industrial image stream, with structured CSV/JSON
   logging and a sustained-throughput benchmark.
+- [`frame-source`](demos/frame-source) — dependency-free, `no_std` demo-layer
+  `FrameSource` abstraction shared by the demos above, unifying browser frame
+  grabs and simulated camera streams behind one pluggable trait.
 - [`tpt-cv-cli`](demos/tpt-cv-cli) — command-line tool exposing the library
   (`blur`/`edges`/`morph`/`features`/`warp`/`infer`) over PNG/JPEG files, so
   `tpt-cv` is usable without writing Rust.
@@ -117,18 +120,28 @@ cargo deny check
 
 ## Status
 
-All five core crates and three demos are implemented and pass `cargo test` /
+All five core crates and four demos are implemented and pass `cargo test` /
 `cargo clippy` / `cargo doc` on the workspace. Highlights:
 
 - **`tpt-cv-dnn`** loads real exported ONNX models (opset 13) and matches an
   independent `onnxruntime` reference to <1e-3; the `wgpu` GPU path matches the CPU
-  path to ~1e-6. Operator coverage now includes elementwise ops, `ConvTranspose`,
-  reductions, shape ops, and INT8 quantization (`QLinearConv` + quantize/dequantize).
+  path to ~1e-6. Operator coverage now includes elementwise ops (with a shared
+  unary-activation kernel: `Tanh`, `Elu`, `Selu`, `Gelu`, ...), normalization
+  (`LayerNormalization`, `InstanceNormalization`, `GroupNormalization`, `LRN`),
+  `ConvTranspose` and `MatMulInteger`, reductions, shape/tensor ops
+  (`Tile`, `Expand`, `ConstantOfShape`, `Range`, `ScatterElements`),
+  INT8 quantization (`QLinearConv` with groups + per-axis scales +
+  quantize/dequantize), control flow (`If`/`Loop`/`Scan` via nested sub-graph
+  compilation), and the recurrent family (`RNN`, `GRU`, `LSTM` with optional
+  peepholes, bidirectional traversal). An `attention` module provides scaled
+  dot-product and multi-head attention as a CPU reference for ViT/DETR-class
+  graphs.
   See [`docs/onnx-opset-gaps.md`](docs/onnx-opset-gaps.md) for the supported
   operator subset and known gaps; see [`docs/model-zoo.md`](docs/model-zoo.md)
   for known-working fixtures.
-- **`tpt-cv-feature`** adds sparse Lucas-Kanade optical flow and a
-  `recover_pose_from_matches` wrapper; **`tpt-cv-geo`** adds a PnP solver.
+- **`tpt-cv-feature`** adds single- and pyramidal (coarse-to-fine) sparse
+  Lucas-Kanade optical flow and a `recover_pose_from_matches` wrapper;
+  **`tpt-cv-geo`** adds a PnP solver.
 - **`tpt-cv-filter`** adds bilateral/median filters, Hough line/circle detection,
   and adaptive thresholding. **`tpt-cv-core`** adds YCbCr and CIE L\*a\*b\* color
   conversions.

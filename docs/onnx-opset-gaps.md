@@ -16,7 +16,7 @@ and end-to-end constructed graphs (`crates/tpt-cv-dnn/tests/end_to_end.rs`).
 
 | Operator | Notes |
 | --- | --- |
-| `Conv` | Strided/dilated/grouped convolution; auto-padding. |
+| `Conv` | Strided/dilated/grouped convolution; auto-padding; **2-D (NCHW) and 3-D (NCDHW, rank-5)**. |
 | `Gemm` / `MatMul` | GEMM with optional transposes/bias; batched MatMul. |
 | `Relu` | |
 | `LeakyRelu` | |
@@ -49,8 +49,11 @@ and end-to-end constructed graphs (`crates/tpt-cv-dnn/tests/end_to_end.rs`).
 | `Cast` | Dtype retag; truncation for integer targets. |
 | `Tile` / `Expand` / `ConstantOfShape` / `Range` | Shape-dependent outputs resolved from runtime inputs by the graph executor. |
 | `ScatterElements` (alias `Scatter`) | Any-rank indices along `axis`; negative indices; `reduction` none/add/mul. |
-| `QuantizeLinear` / `DequantizeLinear` | Scalar scale; u8/i8 zero points. CPU backend only. |
-| `QLinearConv` | INT8 conv: NCHW rank-4, 2-D kernels, explicit pads, dilation, optional bias; i64 accumulation + round-ties-even requantization. `group = 1`, `auto_pad` NOTSET only. CPU backend only. |
+| `QuantizeLinear` / `DequantizeLinear` | Scalar or per-axis (channel-wise) scales (`axis`, default 1); u8/i8 zero points. CPU backend only. |
+| `QLinearConv` | INT8 conv: NCHW rank-4, 2-D kernels, explicit pads, dilation, optional bias, **grouped conv**, **per-axis `y_scale`/`y_zero_point`**; i64 accumulation + round-ties-even requantization. `auto_pad` NOTSET only. CPU backend only. |
+| `MatMulInteger` | u8/i8 integer matrix multiply with scalar or per-row/per-column zero points; i32 result stored in the f32 activation buffer. CPU backend only. |
+| `RNN` / `GRU` / `LSTM` | Forward/reverse/bidirectional over `[seq, batch, ...]`; `Sigmoid`/`Tanh`/`Relu` gate activations; GRU bias `[D, 6H]` (`reset_after = 1`) with both `linear_before_reset` values; LSTM bias `[D, 8H]`, optional peepholes `P`, `input_forget`. CPU backend only. |
+| `If` / `Loop` / `Scan` | Control flow via nested sub-graphs (`then_branch`/`else_branch`/`body`). Sub-graphs are compiled at build time and executed on CPU at run time; output shapes are resolved dynamically. `Loop` trip counts are capped to guard against malformed models. CPU backend only. |
 
 
 All of the above have CPU/SIMD kernels; a subset
@@ -102,8 +105,9 @@ are the most likely to block a real exported model:
   `ThresholdedRelu`, `PRelu` are now implemented.)
 
 **Convolution family**
-- `DepthwiseConv` (expressible via `Conv` `group`, so partially covered),
-- 3D convolutions.
+- `DepthwiseConv` (expressible via `Conv` `group`, so partially covered).
+  (3-D convolutions are now implemented — `Conv` accepts rank-5 NCDHW
+  inputs with 3-D kernels/strides/pads/dilations.)
 
 
 **Pooling / sampling**
@@ -111,18 +115,22 @@ are the most likely to block a real exported model:
 - `Upsample` alias of `Resize` (aliasing not yet recognised by the parser).
 
 **Recurrent / dynamic**
-- `LSTM`, `GRU`, `RNN` — no recurrent support; models with control flow are
-  out of scope for the MVP runtime.
+- (`RNN`, `GRU`, `LSTM` are now implemented — see
+  `crates/tpt-cv-dnn/tests/new_ops.rs`. Not yet supported: custom activation
+  variants beyond `Sigmoid`/`Tanh`/`Relu`, `sequence_lens` trimming, GRU
+  `reset_after = 0` bias layouts.)
 
 **Control flow / higher-order**
-- `If`, `Loop`, `Scan`, `Sequence*` ops — no dynamic control flow.
+- (`If`, `Loop`, `Scan` are now implemented via nested sub-graphs — see
+  `crates/tpt-cv-dnn/tests/new_ops.rs`. Still missing: `Sequence*` ops,
+  optional-input bodies that omit carried variables.)
 
 **Quantization**
-- `MatMulInteger`, `ConvInteger`; per-axis (channel-wise) scales for
-  `QuantizeLinear`/`DequantizeLinear`; grouped `QLinearConv`; `auto_pad`
-  modes other than NOTSET for `QLinearConv`. (`QLinearConv`,
-  `DequantizeLinear`, `QuantizeLinear` with scalar scales are now
-  implemented — see `crates/tpt-cv-dnn/tests/model_zoo.rs`.)
+- `ConvInteger`; per-axis scales for the `QLinearConv` weight operand;
+  `auto_pad` modes other than NOTSET for `QLinearConv`.
+  (`MatMulInteger`, per-axis `QuantizeLinear`/`DequantizeLinear` scales, and
+  grouped `QLinearConv` with per-axis `y_scale`/`y_zero_point` are now
+  implemented.)
 
 
 **Opset versions**

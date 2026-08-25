@@ -66,6 +66,42 @@ pub fn init() {
     console_error_panic_hook::set_once();
 }
 
+// ---------------------------------------------------------------------------
+// Frame ingestion via the shared `frame-source` abstraction
+// ---------------------------------------------------------------------------
+
+pub use frame_source::{FrameSource, FromFn};
+
+/// A camera-backed pull-style source of raw RGBA frames.
+///
+/// The closure is the per-frame grab callback wired to the JS side
+/// (`getUserMedia` → canvas `getImageData`); returning `None` ends the
+/// stream. Going through the shared demo-layer [`FrameSource`] trait keeps
+/// the pipeline pluggable for future backends without touching the vision
+/// code or violating the core no-FFI rule.
+pub type CameraFrameSource<F> = FromFn<F>;
+
+/// Process every frame from a [`FrameSource`] until it is exhausted,
+/// returning one JSON result per frame (same format as [`process_frame`]).
+///
+/// This is the pull-style counterpart of the JS `requestAnimationFrame`
+/// driver: useful for offline/batch processing of a recorded sequence, and
+/// unit-testable without a browser.
+pub fn process_frames<S>(
+    source: &mut S,
+    width: usize,
+    height: usize,
+) -> Result<Vec<String>, JsValue>
+where
+    S: FrameSource<Frame = Vec<u8>>,
+{
+    let mut results = Vec::new();
+    while let Some(frame) = source.next_frame() {
+        results.push(process_frame(&frame, width, height)?);
+    }
+    Ok(results)
+}
+
 /// Process a single frame for document detection.
 ///
 /// Input: RGBA image data (Uint8ClampedArray) of size width × height.

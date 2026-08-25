@@ -38,6 +38,8 @@ mod gpu {
         module: wgpu::ComputePipeline,
     }
 
+    /// A real `wgpu` compute backend holding the device, queue, and a cache of
+    /// compiled compute pipelines keyed by kernel name.
     pub struct WgpuBackend {
         device: wgpu::Device,
         queue: wgpu::Queue,

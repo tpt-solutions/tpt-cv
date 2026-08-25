@@ -101,6 +101,16 @@ let m = matcher.match_one(&train[1234], 0.8).unwrap();
 assert_eq!(m.0, 1234);
 ```
 
+### `optical_flow` — Lucas-Kanade tracking *(alloc)*
+
+Sparse single-level `track_points` and coarse-to-fine
+`track_points_pyramidal`: the pyramid builds up to `levels` half-resolution
+frames (binomial low-pass before 2× decimation to prevent aliasing), tracks at
+the coarsest level to capture large motion, then doubles and refines the flow
+down to full resolution. The LK core recomputes target-image gradients each
+iteration (with a scale-invariant texture test) and handles partially
+out-of-frame windows instead of failing the point.
+
 ## License
 
 Dual-licensed under MIT OR Apache-2.0. Copyright (c) 2026 TPT Solutions.

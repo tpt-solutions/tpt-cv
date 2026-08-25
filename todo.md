@@ -389,10 +389,28 @@ gaps and innovative additions worth tracking.
   `Softsign`, `ThresholdedRelu`, `Gelu` (tanh approximation) through a single
   parameterized unary kernel, plus `PRelu` with broadcastable per-channel
   slope; remaining gaps (`HardSwish`, exact-erf `Gelu`) noted in the doc.*
-- [ ] 3D convolution.
-- [ ] `LSTM`/`GRU`/`RNN` recurrent ops.
-- [ ] `If`/`Loop`/`Scan` control flow.
-- [ ] `MatMulInteger`, per-axis quantization scales, grouped `QLinearConv`.
+- [x] 3D convolution.
+  *Done: `Conv` now accepts rank-5 NCDHW inputs with 3-D
+  kernels/strides/pads/dilations and groups (see `conv3d_run` in `ops.rs`
+  and `tests/new_ops.rs::conv3d_volume`). GPU backend falls back to CPU for
+  rank-5 tensors.*
+- [x] `LSTM`/`GRU`/`RNN` recurrent ops.
+  *Done: new `ops_recurrent.rs` module implements all three over
+  `[seq, batch, ...]` with forward/reverse/bidirectional traversal; LSTM
+  supports peepholes + `input_forget`, GRU supports `linear_before_reset`
+  with the exporter-standard `[D, 6H]` bias layout. Validated by
+  hand-computed reference tests in `tests/new_ops.rs`.*
+- [x] `If`/`Loop`/`Scan` control flow.
+  *Done: the ONNX attribute parser decodes nested graph attributes (`g`,
+  field 6); new `ops_control.rs` compiles sub-graphs at build time and runs
+  them on CPU via a dynamic-output path in the graph executor
+  (`Operator::allocates_outputs`/`run_dynamic`). Loop trip counts are capped
+  for malformed-model safety. Tests in `tests/new_ops.rs`.*
+- [x] `MatMulInteger`, per-axis quantization scales, grouped `QLinearConv`.
+  *Done: `MatMulInteger` (scalar/per-row/per-column zero points),
+  `QuantizeLinear`/`DequantizeLinear` per-axis scales (`axis`, default 1),
+  and `QLinearConv` groups + per-axis `y_scale`/`y_zero_point`. Unit tests
+  in `ops.rs::tests`.*
 - [ ] Dynamic ONNX shape support (currently `graph.rs` returns `Err` rather than guessing —
   revisit once a concrete adopter needs it).
 
@@ -420,10 +438,19 @@ gaps and innovative additions worth tracking.
   std-only float methods (`exp`/`sqrt`/`round_ties_even`/`tanh`/`powf`/...) to `libm`,
   and added a `libm`-backed `no_std` path for `tpt-cv-core`'s Lab color conversion
   (`powf`) along the way.
-- [ ] `no_std`-safe streaming `FrameSource` abstraction (demo layer, not core crates) to
+- [x] `no_std`-safe streaming `FrameSource` abstraction (demo layer, not core crates) to
   unify `document-scanner-wasm` (`getUserMedia`) and `defect-inspector` (simulated file
   sequence) behind one pluggable trait, opening the door to future async serial/USB camera
   backends without violating the core no-FFI rule.
-- [ ] WASM SIMD (`wasm32` `simd128`) build target for `document-scanner-wasm` — already have
+  *Done: new demo-layer crate `demos/frame-source` — zero dependencies, builds for
+  `no_std` unchanged. `FrameSource` is generic over the frame payload; adapters
+  `FromIterator` and `FromFn` (callback-driven, e.g. browser frame grabs) included.
+  `defect-inspector` implements the trait on its simulated generator; `document-scanner-wasm`
+  exposes `CameraFrameSource` + a pull-style `process_frames` batch driver.*
+- [x] WASM SIMD (`wasm32` `simd128`) build target for `document-scanner-wasm` — already have
   `portable-simd` + `wgpu`; a `simd128`-enabled build gives the browser demo a real
   no-GPU perf story that OpenCV.js can't cleanly match.
+  *Done: `demos/document-scanner-wasm/.cargo/config.toml` sets
+  `-C target-feature=+simd128` for `wasm32-unknown-unknown`; verified with a nightly
+  build (`cargo +nightly build --target wasm32-unknown-unknown`). Stable toolchains keep
+  working via scalar fallbacks.*

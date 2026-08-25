@@ -130,10 +130,13 @@ jobs:
         uses: dtolnay/rust-toolchain@nightly
       - name: Install cargo-fuzz
         run: cargo install cargo-fuzz --locked
+      # The repo pins stable in rust-toolchain.toml, which would otherwise
+      # override the nightly toolchain above; cargo-fuzz needs nightly for
+      # `-Zsanitizer=address`, so force it explicitly here.
       - name: Fuzz onnx_parser (no-panic gate, 60s)
-        run: cargo fuzz run onnx_parser -- -max_total_time=60 -timeout=20
+        run: cargo +nightly fuzz run onnx_parser -- -max_total_time=60 -timeout=20
       - name: Fuzz onnx_session (no-panic gate, 60s)
-        run: cargo fuzz run onnx_session -- -max_total_time=60 -timeout=20
+        run: cargo +nightly fuzz run onnx_session -- -max_total_time=60 -timeout=20
 
   # Real end-to-end web build of MVP1 with trunk (not just a raw wasm32
   # library check), so index.html/asset wiring cannot bit-rot.

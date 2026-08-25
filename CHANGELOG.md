@@ -8,6 +8,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Phase 8 — ONNX opset expansion (3-D conv, recurrency, control flow,
+  integer quantization).** `tpt-cv-dnn` now supports:
+  - 3-D convolution (`Conv` over rank-5 NCDHW tensors with 3-D
+    kernels/strides/pads/dilations and groups);
+  - recurrent operators `RNN`, `GRU`, and `LSTM`
+    (`crates/tpt-cv-dnn/src/ops_recurrent.rs`) with forward/reverse/
+    bidirectional traversal, LSTM peepholes + `input_forget`, and GRU
+    `linear_before_reset`;
+  - control flow `If`, `Loop`, and `Scan`
+    (`crates/tpt-cv-dnn/src/ops_control.rs`) executed through nested
+    sub-graphs with dynamic output allocation in the graph executor;
+  - `MatMulInteger`, per-axis (channel-wise) scales/zero points for
+    `QuantizeLinear`/`DequantizeLinear`, and grouped `QLinearConv` with
+    per-axis output scales.
+  The ONNX attribute parser now decodes nested graph attributes (`g`,
+  field 6 / `graphs`, field 11) used by the control-flow operators.
+- **Demo-layer `FrameSource` abstraction + WASM SIMD build.** New
+  dependency-free, `no_std`-safe demo crate `demos/frame-source` with a
+  pluggable streaming `FrameSource` trait (generic over the frame payload,
+  plus iterator and callback adapters); both demos are wired through it
+  (`defect-inspector`'s simulated generator implements it;
+  `document-scanner-wasm` exposes `CameraFrameSource` and a pull-style
+  `process_frames` batch driver). The WASM demo ships a `.cargo/config.toml`
+  enabling the `wasm32` `simd128` target feature so `portable-simd` fast
+  paths lower to WebAssembly SIMD instructions (nightly builds; scalar
+  fallbacks keep stable working).
+
+### Added
 - **Phase 7 — ONNX coverage & pyramidal optical flow.** `tpt-cv-dnn` gained a
   transformer `attention` module (`scaled_dot_product_attention`,
   `multi_head_attention`) plus graph operators: `LayerNormalization`,

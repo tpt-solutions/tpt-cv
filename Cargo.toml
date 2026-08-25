@@ -9,6 +9,7 @@ members = [
     "demos/document-scanner-wasm",
     "demos/defect-inspector",
     "demos/tpt-cv-cli",
+    "demos/frame-source",
 ]
 
 [workspace.package]

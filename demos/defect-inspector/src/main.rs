@@ -10,6 +10,7 @@
 //! CSV/JSON output. A sustained-throughput benchmark reports achieved FPS and
 //! dropped-frame count at the configured target rate.
 
+use frame_source::FrameSource;
 use std::env;
 use std::time::Instant;
 
@@ -109,6 +110,21 @@ impl FrameGenerator {
         }
 
         img
+    }
+}
+
+/// The generator plugs into the shared demo-layer [`FrameSource`] abstraction
+/// so the inspector pipeline can be driven by any future backend (recorded
+/// sequences, async camera transports) without changes.
+impl FrameSource for FrameGenerator {
+    type Frame = ImageBuf<f32, 1>;
+
+    fn next_frame(&mut self) -> Option<Self::Frame> {
+        Some(FrameGenerator::next_frame(self))
+    }
+
+    fn size_hint(&self) -> Option<usize> {
+        None // live simulated feed: unbounded
     }
 }
 
@@ -289,7 +305,10 @@ fn main() {
     let start = Instant::now();
 
     for f in 0..frames {
-        let frame = gen.next_frame();
+        let frame = match FrameSource::next_frame(&mut gen) {
+            Some(frame) => frame,
+            None => break,
+        };
         let t0 = Instant::now();
         let ts_ms = (start.elapsed().as_secs_f64() * 1000.0) as u64;
         let found = detect(&frame.as_image(), f, ts_ms);

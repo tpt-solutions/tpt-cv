@@ -1,0 +1,20 @@
+[package]
+name = "frame-source"
+description = "Demo-layer streaming FrameSource abstraction shared by the tpt-cv demos"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+publish = false
+
+[features]
+default = []
+# `std` is opt-in: the trait itself is `no_std`-safe so it can be shared by
+# the WASM demo and future `no_std` targets alike.
+std = ["alloc"]
+alloc = []
+
+[dependencies]

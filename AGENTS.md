@@ -49,11 +49,18 @@ cargo +nightly fuzz run onnx_parser   # keep the ONNX parser panic-free
 
 ## Status
 
-All five core crates and both demos are implemented and pass the checks above; only
+All five core crates and four demos (including the shared `frame-source`
+demo-layer crate) are implemented and pass the checks above; only
 external/publishing tasks (crates.io release, `v1.0.0` tag, Pages deploys) remain.
 See `todo.md` and `README.md` for the current state. `tpt-cv-dnn` loads real ONNX
 models with numeric parity against an independent reference runtime, and its `wgpu`
-GPU path matches the CPU path.
+GPU path matches the CPU path. Its operator coverage spans elementwise/activation
+ops, normalization (`LayerNormalization`, `InstanceNormalization`,
+`GroupNormalization`, `LRN`), reductions, shape/tensor ops, INT8 quantization,
+control flow (`If`/`Loop`/`Scan`), recurrent ops (`RNN`/`GRU`/`LSTM`), plus an
+`attention` module. `tpt-cv-feature` provides single- and pyramidal Lucas-Kanade
+optical flow; the WASM demo builds with the nightly-only `simd128` target feature
+(scalar fallback on stable).
 
 ## Scope decisions
 
