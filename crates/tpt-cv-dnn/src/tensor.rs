@@ -132,7 +132,10 @@ impl Tensor {
     /// Create an uninitialized (zeroed) tensor of `shape`.
     pub fn new(dtype: DataType, shape: &[usize]) -> Self {
         debug_assert!(validate_shape(shape).is_ok(), "tensor shape out of bounds");
-        let len: usize = shape.iter().product();
+        let len: usize = shape
+            .iter()
+            .try_fold(1usize, |acc, &d| acc.checked_mul(d))
+            .unwrap_or(0);
         Tensor {
             dtype,
             shape: shape.to_vec(),
@@ -144,6 +147,7 @@ impl Tensor {
     /// Create a tensor from existing `f32` data and a shape. The data length
     /// must equal the product of the shape dimensions.
     pub fn from_data(dtype: DataType, shape: &[usize], data: Vec<f32>) -> Result<Self> {
+        validate_shape(shape)?;
         let len: usize = shape.iter().product();
         if data.len() != len {
             return Err(DnnError::ShapeMismatch("tensor data/shape length"));
@@ -390,5 +394,14 @@ mod tests {
         // product of `usize::MAX` copies overflows `usize`.
         let shape = [usize::MAX, usize::MAX];
         assert!(validate_shape(&shape).is_err());
+    }
+
+    #[test]
+    fn from_data_rejects_overflow_shape() {
+        // A malformed ONNX initializer can declare a shape whose product
+        // overflows `usize`. This must return `Err`, never panic.
+        let shape = [usize::MAX, usize::MAX];
+        let data: Vec<f32> = alloc::vec![0.0; 1];
+        assert!(Tensor::from_data(DataType::Float, &shape, data).is_err());
     }
 }
