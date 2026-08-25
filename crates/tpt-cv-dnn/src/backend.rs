@@ -64,3 +64,62 @@ pub fn select_backend() -> alloc::boxed::Box<dyn Backend> {
     }
     alloc::boxed::Box::new(CpuBackend::new())
 }
+
+#[cfg(all(test, feature = "alloc"))]
+mod tests {
+    use super::*;
+    use crate::graph::{Graph, GraphNode};
+    use crate::tensor::DataType;
+    use alloc::collections::BTreeMap;
+
+    /// y = x + w, with `w` an initializer and `x` a runtime input.
+    fn add_graph() -> Graph {
+        let w = Tensor::from_data(DataType::Float, &[2], vec![10.0, 20.0]).unwrap();
+        let mut initializers = BTreeMap::new();
+        initializers.insert("w".to_string(), w);
+        Graph {
+            nodes: vec![GraphNode {
+                op: crate::ops::build("Add", &[]).unwrap(),
+                inputs: vec!["x".to_string(), "w".to_string()],
+                outputs: vec!["y".to_string()],
+            }],
+            inputs: vec!["x".to_string()],
+            outputs: vec!["y".to_string()],
+            initializers,
+        }
+    }
+
+    #[test]
+    fn select_backend_returns_a_named_backend() {
+        let b = select_backend();
+        let name = b.name();
+        assert!(!name.is_empty(), "backend must report a name, got `{name}`");
+        #[cfg(not(feature = "gpu"))]
+        assert_eq!(name, "cpu");
+    }
+
+    #[test]
+    fn cpu_backend_executes_add() {
+        let b = CpuBackend::new();
+        assert_eq!(Backend::name(&b), "cpu");
+        let g = add_graph();
+        let x = Tensor::from_data(DataType::Float, &[2], vec![1.0, 2.0]).unwrap();
+        let outs = b.execute(&g, &[("x".to_string(), x)]).unwrap();
+        assert_eq!(outs.len(), 1);
+        assert_eq!(outs[0].data(), &[11.0, 22.0]);
+    }
+
+    #[test]
+    fn cpu_backend_default_matches_new() {
+        let b = CpuBackend;
+        assert_eq!(Backend::name(&b), "cpu");
+    }
+
+    #[test]
+    fn cpu_backend_reports_missing_input_as_error() {
+        let b = CpuBackend::new();
+        let g = add_graph();
+        let junk = Tensor::from_data(DataType::Float, &[1], vec![0.0]).unwrap();
+        assert!(b.execute(&g, &[("wrong-name".to_string(), junk)]).is_err());
+    }
+}

@@ -296,3 +296,279 @@ fn concat_first_axis(ts: &[Tensor]) -> Result<Tensor> {
     out_shape.extend_from_slice(shape);
     Tensor::from_data(first.dtype(), &out_shape, data)
 }
+
+#[cfg(all(test, feature = "alloc"))]
+mod tests {
+    use super::*;
+    use crate::onnx::{Dim, GraphProto, NodeProto, TensorProto, ValueInfo};
+    use crate::tensor::DataType;
+
+    pub(crate) fn attr_i(name: &str, i: i64) -> Attribute {
+        Attribute {
+            name: name.to_string(),
+            i,
+            f: 0.0,
+            s: alloc::string::String::new(),
+            ints: Vec::new(),
+            floats: Vec::new(),
+            tensor: None,
+            graph: None,
+        }
+    }
+
+    pub(crate) fn attr_g(name: &str, g: GraphProto) -> Attribute {
+        Attribute {
+            name: name.to_string(),
+            i: 0,
+            f: 0.0,
+            s: alloc::string::String::new(),
+            ints: Vec::new(),
+            floats: Vec::new(),
+            tensor: None,
+            graph: Some(g),
+        }
+    }
+
+    pub(crate) fn node(op: &str, inputs: &[&str], outputs: &[&str]) -> NodeProto {
+        NodeProto {
+            input: inputs.iter().map(|s| s.to_string()).collect(),
+            output: outputs.iter().map(|s| s.to_string()).collect(),
+            name: alloc::string::String::new(),
+            op_type: op.to_string(),
+            attribute: Vec::new(),
+            domain: alloc::string::String::new(),
+        }
+    }
+
+    pub(crate) fn value(name: &str, dims: &[usize]) -> ValueInfo {
+        ValueInfo {
+            name: name.to_string(),
+            dims: dims.iter().map(|d| Dim::Fixed(*d)).collect(),
+        }
+    }
+
+    pub(crate) fn init_f32(name: &str, dims: &[usize], v: f32) -> TensorProto {
+        TensorProto {
+            name: name.to_string(),
+            dims: dims.to_vec(),
+            data_type: DataType::Float,
+            raw: vec![v],
+        }
+    }
+
+    pub(crate) fn f32_scalar(v: f32) -> Tensor {
+        Tensor::from_data(DataType::Float, &[], vec![v]).unwrap()
+    }
+
+    fn scalar_graph(out_value: f32) -> GraphProto {
+        // y = Identity(k) with k an initializer constant.
+        GraphProto {
+            name: "sub".to_string(),
+            nodes: vec![node("Relu", &["k"], &["y"])],
+            inputs: Vec::new(),
+            outputs: vec![value("y", &[])],
+            initializers: vec![init_f32("k", &[], out_value)],
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // If
+    // ------------------------------------------------------------------
+
+    #[test]
+    fn if_takes_then_branch_on_true_condition() {
+        let op = build_if(&[
+            attr_g("then_branch", scalar_graph(10.0)),
+            attr_g("else_branch", scalar_graph(20.0)),
+        ])
+        .unwrap();
+        let cond = f32_scalar(1.0);
+        let outs = op.run_dynamic(&[&cond]).unwrap();
+        assert_eq!(outs.len(), 1);
+        assert_eq!(outs[0].data()[0], 10.0);
+    }
+
+    #[test]
+    fn if_takes_else_branch_on_false_condition() {
+        let op = build_if(&[
+            attr_g("then_branch", scalar_graph(10.0)),
+            attr_g("else_branch", scalar_graph(20.0)),
+        ])
+        .unwrap();
+        let cond = f32_scalar(0.0);
+        let outs = op.run_dynamic(&[&cond]).unwrap();
+        assert_eq!(outs[0].data()[0], 20.0);
+    }
+
+    #[test]
+    fn if_without_subgraph_attributes_is_an_error() {
+        assert!(build_if(&[]).is_err());
+        // Only one branch present must also fail.
+        assert!(build_if(&[attr_g("then_branch", scalar_graph(1.0))]).is_err());
+    }
+
+    #[test]
+    fn if_missing_condition_input_is_an_error() {
+        let op = build_if(&[
+            attr_g("then_branch", scalar_graph(1.0)),
+            attr_g("else_branch", scalar_graph(2.0)),
+        ])
+        .unwrap();
+        assert!(op.run_dynamic(&[]).is_err());
+    }
+
+    #[test]
+    fn if_body_with_runtime_inputs_is_rejected() {
+        let mut body = scalar_graph(7.0);
+        body.inputs = vec![value("x", &[])];
+        let op = build_if(&[
+            attr_g("then_branch", body),
+            attr_g("else_branch", scalar_graph(2.0)),
+        ])
+        .unwrap();
+        let cond = f32_scalar(1.0);
+        assert!(op.run_dynamic(&[&cond]).is_err());
+    }
+
+    // ------------------------------------------------------------------
+    // Loop
+    // ------------------------------------------------------------------
+
+    /// Body: `v' = v + 1`, condition stays true forever.
+    fn counting_body() -> GraphProto {
+        GraphProto {
+            name: "loop-body".to_string(),
+            nodes: vec![
+                node("Add", &["v", "one"], &["v_new"]),
+                node("Relu", &["cond_in"], &["cond_out"]),
+            ],
+            inputs: vec![
+                value("iteration_num", &[]),
+                value("cond_in", &[]),
+                value("v", &[]),
+            ],
+            outputs: vec![value("cond_out", &[]), value("v_new", &[])],
+            initializers: vec![init_f32("one", &[], 1.0)],
+        }
+    }
+
+    #[test]
+    fn loop_counts_to_max_trip_count() {
+        let op = build_loop(&[attr_g("body", counting_body())]).unwrap();
+        // max_trip_count = 5, condition = true, carried v = 0.
+        let inputs = [f32_scalar(5.0), f32_scalar(1.0), f32_scalar(0.0)];
+        let refs: Vec<&Tensor> = inputs.iter().collect();
+        let outs = op.run_dynamic(&refs).unwrap();
+        assert_eq!(outs.len(), 1);
+        assert_eq!(outs[0].data()[0], 5.0);
+    }
+
+    #[test]
+    fn loop_condition_false_runs_zero_iterations() {
+        let op = build_loop(&[attr_g("body", counting_body())]).unwrap();
+        let inputs = [f32_scalar(100.0), f32_scalar(0.0), f32_scalar(9.0)];
+        let refs: Vec<&Tensor> = inputs.iter().collect();
+        let outs = op.run_dynamic(&refs).unwrap();
+        assert_eq!(outs[0].data()[0], 9.0);
+    }
+
+    #[test]
+    fn loop_negative_trip_count_hits_safety_cap() {
+        // A negative max trip count means "unbounded" per the ONNX spec; the
+        // operator must terminate via MAX_LOOP_ITERS instead of hanging.
+        let op = build_loop(&[attr_g("body", counting_body())]).unwrap();
+        let inputs = [f32_scalar(-1.0), f32_scalar(1.0), f32_scalar(0.0)];
+        let refs: Vec<&Tensor> = inputs.iter().collect();
+        let outs = op.run_dynamic(&refs).unwrap();
+        assert_eq!(
+            outs[0].data()[0],
+            MAX_LOOP_ITERS as f32,
+            "unbounded loop must stop at the safety cap"
+        );
+    }
+
+    #[test]
+    fn loop_without_max_trip_count_is_an_error() {
+        let op = build_loop(&[attr_g("body", counting_body())]).unwrap();
+        assert!(op.run_dynamic(&[]).is_err());
+    }
+
+    #[test]
+    fn loop_without_body_attribute_is_an_error() {
+        assert!(build_loop(&[]).is_err());
+    }
+
+    #[test]
+    fn loop_body_without_inputs_is_rejected() {
+        let mut body = counting_body();
+        body.inputs.clear();
+        let op = build_loop(&[attr_g("body", body)]).unwrap();
+        let inputs = [f32_scalar(3.0), f32_scalar(1.0), f32_scalar(0.0)];
+        let refs: Vec<&Tensor> = inputs.iter().collect();
+        assert!(op.run_dynamic(&refs).is_err());
+    }
+
+    // ------------------------------------------------------------------
+    // Scan
+    // ------------------------------------------------------------------
+
+    /// Body: scan-out doubles the scanned input; state passes through.
+    fn double_body() -> GraphProto {
+        GraphProto {
+            name: "scan-body".to_string(),
+            nodes: vec![
+                node("Mul", &["x", "two"], &["y"]),
+                node("Relu", &["s"], &["s_out"]),
+            ],
+            inputs: vec![
+                value("iteration_num", &[]),
+                value("x", &[]),
+                value("s", &[]),
+            ],
+            outputs: vec![value("y", &[1]), value("s_out", &[])],
+            initializers: vec![init_f32("two", &[1], 2.0)],
+        }
+    }
+
+    #[test]
+    fn scan_doubles_each_sequence_element() {
+        let op =
+            build_scan(&[attr_i("num_scan_inputs", 1), attr_g("body", double_body())]).unwrap();
+        // Sequence [1, 2, 3] along axis 0 plus an initial scalar state.
+        let seq = Tensor::from_data(DataType::Float, &[3, 1], vec![1.0, 2.0, 3.0]).unwrap();
+        let state = f32_scalar(7.0);
+        let outs = op.run_dynamic(&[&state, &seq]).unwrap();
+        // One scan-output sequence + one final state.
+        assert_eq!(outs.len(), 2);
+        assert_eq!(outs[0].shape(), &[3, 1]);
+        assert_eq!(outs[0].data(), &[2.0, 4.0, 6.0]);
+        assert_eq!(outs[1].data()[0], 7.0);
+    }
+
+    #[test]
+    fn scan_requires_positive_num_scan_inputs() {
+        assert!(build_scan(&[attr_i("num_scan_inputs", 0)]).is_err());
+        assert!(build_scan(&[]).is_err());
+    }
+
+    #[test]
+    fn scan_without_body_attribute_is_an_error() {
+        assert!(build_scan(&[attr_i("num_scan_inputs", 1)]).is_err());
+    }
+
+    #[test]
+    fn scan_with_mismatched_sequence_lengths_is_an_error() {
+        let op =
+            build_scan(&[attr_i("num_scan_inputs", 2), attr_g("body", double_body())]).unwrap();
+        let a = Tensor::from_data(DataType::Float, &[3, 1], vec![1.0, 2.0, 3.0]).unwrap();
+        let b = Tensor::from_data(DataType::Float, &[2, 1], vec![1.0, 2.0]).unwrap();
+        assert!(op.run_dynamic(&[&a, &b]).is_err());
+    }
+
+    #[test]
+    fn scan_needs_enough_runtime_inputs() {
+        let op =
+            build_scan(&[attr_i("num_scan_inputs", 1), attr_g("body", double_body())]).unwrap();
+        assert!(op.run_dynamic(&[]).is_err());
+    }
+}

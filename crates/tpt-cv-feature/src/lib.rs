@@ -46,6 +46,11 @@ pub mod optical_flow;
 pub mod orb;
 
 #[cfg(feature = "alloc")]
+pub mod agile;
+
+#[cfg(feature = "alloc")]
+pub use agile::{agile_corners, agile_corners_with_scores};
+#[cfg(feature = "alloc")]
 pub use fast::{fast_corners, fast_corners_with_scores};
 #[cfg(feature = "alloc")]
 pub use matcher::LshMatcher;

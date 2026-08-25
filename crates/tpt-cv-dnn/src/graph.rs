@@ -368,3 +368,94 @@ impl Graph {
         self.execute_with(named_inputs, |i, ins, outs| self.nodes[i].op.run(ins, outs))
     }
 }
+
+#[cfg(all(test, feature = "alloc"))]
+mod tests {
+    use super::*;
+    use crate::tensor::DataType;
+
+    /// y = x + w, with `w` an initializer and `x` a runtime input.
+    fn add_graph() -> Graph {
+        let w = Tensor::from_data(DataType::Float, &[2], vec![10.0, 20.0]).unwrap();
+        let mut initializers = BTreeMap::new();
+        initializers.insert("w".to_string(), w);
+        Graph {
+            nodes: vec![GraphNode {
+                op: ops::build("Add", &[]).unwrap(),
+                inputs: vec!["x".to_string(), "w".to_string()],
+                outputs: vec!["y".to_string()],
+            }],
+            inputs: vec!["x".to_string()],
+            outputs: vec!["y".to_string()],
+            initializers,
+        }
+    }
+
+    #[test]
+    fn topological_order_handles_out_of_order_declaration() {
+        // Node 0 consumes `z` before node 1 produces it; execution must still
+        // respect data dependencies, not declaration order.
+        let w = Tensor::from_data(DataType::Float, &[1], vec![1.0]).unwrap();
+        let mut initializers = BTreeMap::new();
+        initializers.insert("w".to_string(), w.clone());
+        let graph = Graph {
+            nodes: vec![
+                GraphNode {
+                    op: ops::build("Add", &[]).unwrap(),
+                    inputs: vec!["z".to_string(), "w".to_string()],
+                    outputs: vec!["y".to_string()],
+                },
+                GraphNode {
+                    op: ops::build("Add", &[]).unwrap(),
+                    inputs: vec!["x".to_string(), "w".to_string()],
+                    outputs: vec!["z".to_string()],
+                },
+            ],
+            inputs: vec!["x".to_string()],
+            outputs: vec!["y".to_string()],
+            initializers,
+        };
+
+        let x = Tensor::from_data(DataType::Float, &[1], vec![5.0]).unwrap();
+        let outs = graph.execute_cpu(&[("x".to_string(), x)]).unwrap();
+        assert_eq!(outs.len(), 1);
+        // z = x + 1 = 6; y = z + 1 = 7 — only correct if node 1 runs first.
+        assert_eq!(outs[0].data(), &[7.0]);
+    }
+
+    #[test]
+    fn missing_input_value_is_an_error() {
+        let g = add_graph();
+        let wrong = Tensor::from_data(DataType::Float, &[3], vec![0.0, 0.0, 0.0]).unwrap();
+        let err = g.execute_cpu(&[("not-x".to_string(), wrong)]);
+        match err {
+            Err(DnnError::Graph(_)) => {}
+            other => panic!("expected Graph error for missing input, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn missing_graph_output_is_an_error() {
+        let mut g = add_graph();
+        g.outputs = vec!["never-produced".to_string()];
+        let x = Tensor::from_data(DataType::Float, &[2], vec![1.0, 2.0]).unwrap();
+        let err = g.execute_cpu(&[("x".to_string(), x)]);
+        assert!(
+            matches!(err, Err(DnnError::Graph(_))),
+            "undeclared output value must fail"
+        );
+    }
+
+    #[test]
+    fn input_overrides_matching_initializer() {
+        // Same name as the initializer: runtime input must win.
+        let mut g = add_graph();
+        g.inputs.push("w".to_string());
+        let x = Tensor::from_data(DataType::Float, &[2], vec![1.0, 1.0]).unwrap();
+        let w = Tensor::from_data(DataType::Float, &[2], vec![100.0, 200.0]).unwrap();
+        let outs = g
+            .execute_cpu(&[("x".to_string(), x), ("w".to_string(), w)])
+            .unwrap();
+        assert_eq!(outs[0].data(), &[101.0, 201.0]);
+    }
+}

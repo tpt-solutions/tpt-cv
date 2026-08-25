@@ -118,13 +118,24 @@ fn save_rgb(path: &str, w: usize, h: usize, data: &[u8]) -> Result<(), String> {
         .map_err(|e| format!("failed to save `{path}`: {e}"))
 }
 
-fn buf_from_rgb(w: usize, h: usize, data: &[u8]) -> ImageBuf<u8, 3> {
+fn buf_from_rgb(w: usize, h: usize, data: &[u8]) -> Result<ImageBuf<u8, 3>, String> {
     let mut b = ImageBuf::<u8, 3>::new(w, h);
-    b.as_image_mut()
-        .as_contiguous_slice_mut()
-        .expect("contiguous")
-        .copy_from_slice(data);
-    b
+    {
+        let mut img = b.as_image_mut();
+        let slice = img
+            .as_contiguous_slice_mut()
+            .ok_or_else(|| "image buffer is not contiguous".to_string())?;
+        if slice.len() != data.len() {
+            return Err(format!(
+                "pixel data length {} does not match {}x{}x3 buffer",
+                data.len(),
+                w,
+                h
+            ));
+        }
+        slice.copy_from_slice(data);
+    }
+    Ok(b)
 }
 
 fn rgb_to_gray(buf: &ImageBuf<u8, 3>) -> ImageBuf<u8, 1> {
@@ -156,7 +167,7 @@ fn cmd_blur(args: &Args) -> Result<(), String> {
         .map_err(|_| "invalid --radius".to_string())?;
 
     let (w, h, data) = load_rgb(input)?;
-    let src = buf_from_rgb(w, h, &data);
+    let src = buf_from_rgb(w, h, &data)?;
     let mut dst = ImageBuf::<u8, 3>::new(w, h);
     if !gaussian_blur(
         &src.as_image(),
@@ -167,7 +178,14 @@ fn cmd_blur(args: &Args) -> Result<(), String> {
     ) {
         return Err("gaussian_blur failed".into());
     }
-    save_rgb(output, w, h, dst.as_image().as_contiguous_slice().unwrap())?;
+    save_rgb(
+        output,
+        w,
+        h,
+        dst.as_image()
+            .as_contiguous_slice()
+            .ok_or_else(|| format!("non-contiguous output buffer for `{output}`"))?,
+    )?;
     println!("wrote {output} ({w}x{h}, gaussian sigma={sigma} radius={radius})");
     Ok(())
 }
@@ -186,7 +204,7 @@ fn cmd_edges(args: &Args) -> Result<(), String> {
         .map_err(|_| "invalid --sigma".to_string())?;
 
     let (w, h, data) = load_rgb(input)?;
-    let src = buf_from_rgb(w, h, &data);
+    let src = buf_from_rgb(w, h, &data)?;
     let gray = rgb_to_gray(&src);
     let mut edges = ImageBuf::<u8, 1>::new(w, h);
     if !canny(
@@ -199,7 +217,14 @@ fn cmd_edges(args: &Args) -> Result<(), String> {
         return Err("canny failed".into());
     }
     let out = gray_to_rgb(&edges);
-    save_rgb(output, w, h, out.as_image().as_contiguous_slice().unwrap())?;
+    save_rgb(
+        output,
+        w,
+        h,
+        out.as_image()
+            .as_contiguous_slice()
+            .ok_or_else(|| format!("non-contiguous output buffer for `{output}`"))?,
+    )?;
     println!("wrote {output} ({w}x{h}, Canny edges)");
     Ok(())
 }
@@ -215,7 +240,7 @@ fn cmd_morph(args: &Args) -> Result<(), String> {
     };
 
     let (w, h, data) = load_rgb(input)?;
-    let src = buf_from_rgb(w, h, &data);
+    let src = buf_from_rgb(w, h, &data)?;
     let gray = rgb_to_gray(&src);
     let mut dst = ImageBuf::<u8, 1>::new(w, h);
     let mut scratch = ImageBuf::<u8, 1>::new(w, h);
@@ -240,7 +265,14 @@ fn cmd_morph(args: &Args) -> Result<(), String> {
         return Err(format!("morph `{op}` failed"));
     }
     let out = gray_to_rgb(&dst);
-    save_rgb(output, w, h, out.as_image().as_contiguous_slice().unwrap())?;
+    save_rgb(
+        output,
+        w,
+        h,
+        out.as_image()
+            .as_contiguous_slice()
+            .ok_or_else(|| format!("non-contiguous output buffer for `{output}`"))?,
+    )?;
     println!("wrote {output} ({w}x{h}, morphology {op})");
     Ok(())
 }
@@ -256,10 +288,10 @@ fn cmd_features(args: &Args) -> Result<(), String> {
         .map_err(|_| "invalid --max".to_string())?;
 
     let (w, h, data) = load_rgb(input)?;
-    let src = buf_from_rgb(w, h, &data);
+    let src = buf_from_rgb(w, h, &data)?;
     let gray = rgb_to_gray(&src);
     let kpts = orb_detect_and_compute(&gray.as_image(), fast, max_features);
-    let mut out = buf_from_rgb(w, h, &data);
+    let mut out = buf_from_rgb(w, h, &data)?;
     for k in &kpts {
         let (x, y) = (k.pt.x, k.pt.y);
         if x >= 0 && y >= 0 && (x as usize) < w && (y as usize) < h {
@@ -267,7 +299,14 @@ fn cmd_features(args: &Args) -> Result<(), String> {
                 .set_pixel(x as usize, y as usize, Pixel::new([255, 0, 0]));
         }
     }
-    save_rgb(output, w, h, out.as_image().as_contiguous_slice().unwrap())?;
+    save_rgb(
+        output,
+        w,
+        h,
+        out.as_image()
+            .as_contiguous_slice()
+            .ok_or_else(|| format!("non-contiguous output buffer for `{output}`"))?,
+    )?;
     println!("wrote {output} ({w}x{h}, {} ORB keypoints)", kpts.len());
     Ok(())
 }
@@ -302,7 +341,7 @@ fn cmd_warp(args: &Args) -> Result<(), String> {
     let oh: usize = oh.parse().map_err(|_| "bad --out height".to_string())?;
 
     let (w, h, data) = load_rgb(input)?;
-    let src = buf_from_rgb(w, h, &data);
+    let src = buf_from_rgb(w, h, &data)?;
     let h_mat = homography_rect_to_quad(&quad, ow as f32, oh as f32)
         .ok_or("failed to estimate homography")?;
     let mut dst = ImageBuf::<u8, 3>::new(ow, oh);
@@ -313,7 +352,9 @@ fn cmd_warp(args: &Args) -> Result<(), String> {
         output,
         ow,
         oh,
-        dst.as_image().as_contiguous_slice().unwrap(),
+        dst.as_image()
+            .as_contiguous_slice()
+            .ok_or_else(|| format!("non-contiguous output buffer for `{output}`"))?,
     )?;
     println!("wrote {output} ({ow}x{oh}, perspective warp)");
     Ok(())
@@ -335,7 +376,7 @@ fn cmd_infer(args: &Args) -> Result<(), String> {
     println!("outputs: {:?}", session.output_names());
 
     let (w, h, data) = load_rgb(input)?;
-    let src = buf_from_rgb(w, h, &data);
+    let src = buf_from_rgb(w, h, &data)?;
     let tensor = bridge::image_to_nchw(&src.as_image(), true);
     let input_name = inputs.first().ok_or("model declares no inputs")?.clone();
     let outputs = session

@@ -171,7 +171,12 @@ mod gpu {
         }
 
         fn ensure(&self, name: &str, read_only: &[bool], wgsl: &'static str) {
-            if self.cache.lock().unwrap().contains_key(name) {
+            if self
+                .cache
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .contains_key(name)
+            {
                 return;
             }
             let entries: Vec<wgpu::BindGroupLayoutEntry> = read_only
@@ -216,13 +221,20 @@ mod gpu {
                 });
             self.cache
                 .lock()
-                .unwrap()
+                .unwrap_or_else(|e| e.into_inner())
                 .insert(name.to_string(), Pipeline { layout, module });
         }
 
-        fn dispatch_cached(&self, name: &str, buffers: &[&wgpu::Buffer], workgroups: u32) {
-            let cache = self.cache.lock().unwrap();
-            let pipeline = cache.get(name).expect("pipeline exists");
+        fn dispatch_cached(
+            &self,
+            name: &str,
+            buffers: &[&wgpu::Buffer],
+            workgroups: u32,
+        ) -> Result<()> {
+            let cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+            let pipeline = cache
+                .get(name)
+                .ok_or(DnnError::Device("pipeline not found in cache"))?;
             let entries: Vec<wgpu::BindGroupEntry> = buffers
                 .iter()
                 .enumerate()
@@ -250,6 +262,7 @@ mod gpu {
                 pass.dispatch_workgroups(workgroups, 1, 1);
             }
             self.queue.submit([enc.finish()]);
+            Ok(())
         }
 
         const ELEM_WGSL: &'static str = "@group(0) @binding(0) var<storage, read> inp: array<f32>;

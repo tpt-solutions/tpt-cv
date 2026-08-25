@@ -538,3 +538,135 @@ fn lstm_step(
         hv[j] = ot[j] * k.act_h.apply(cv[j]);
     }
 }
+
+#[cfg(all(test, feature = "alloc"))]
+mod tests {
+    use super::*;
+
+    fn attr_i(name: &str, i: i64) -> Attribute {
+        Attribute {
+            name: name.to_string(),
+            i,
+            f: 0.0,
+            s: alloc::string::String::new(),
+            ints: Vec::new(),
+            floats: Vec::new(),
+            tensor: None,
+            graph: None,
+        }
+    }
+
+    fn attr_s(name: &str, s: &str) -> Attribute {
+        Attribute {
+            name: name.to_string(),
+            i: 0,
+            f: 0.0,
+            s: s.to_string(),
+            ints: Vec::new(),
+            floats: Vec::new(),
+            tensor: None,
+            graph: None,
+        }
+    }
+
+    #[test]
+    fn build_requires_positive_hidden_size() {
+        assert!(build("RNN", &[]).is_err());
+        assert!(build("RNN", &[attr_i("hidden_size", 0)]).is_err());
+        assert!(build("RNN", &[attr_i("hidden_size", -4)]).is_err());
+    }
+
+    #[test]
+    fn build_rejects_unknown_operator() {
+        assert!(build("ConvLSTM", &[attr_i("hidden_size", 4)]).is_err());
+        assert!(build("", &[attr_i("hidden_size", 4)]).is_err());
+    }
+
+    #[test]
+    fn build_reports_op_type_from_kind() {
+        for (op, expected) in [("RNN", "RNN"), ("GRU", "GRU"), ("LSTM", "LSTM")] {
+            let op_box = build(op, &[attr_i("hidden_size", 8)]).unwrap();
+            assert_eq!(op_box.op_type(), expected);
+        }
+    }
+
+    #[test]
+    fn build_parses_all_directions() {
+        for dir in ["forward", "reverse", "bidirectional"] {
+            let op = build("RNN", &[attr_i("hidden_size", 4), attr_s("direction", dir)]);
+            assert!(op.is_ok(), "direction `{dir}` must parse");
+        }
+    }
+
+    #[test]
+    fn build_rejects_unknown_direction_and_activation() {
+        assert!(build(
+            "RNN",
+            &[attr_i("hidden_size", 4), attr_s("direction", "sideways")]
+        )
+        .is_err());
+        assert!(build(
+            "RNN",
+            &[
+                attr_i("hidden_size", 4),
+                attr_s("activations", "\"Sigmoid\",\"GeLU\"")
+            ]
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn build_accepts_explicit_activation_lists() {
+        let op = build(
+            "LSTM",
+            &[
+                attr_i("hidden_size", 4),
+                attr_s("activations", "\"Sigmoid\",\"Tanh\",\"Tanh\""),
+            ],
+        );
+        assert!(op.is_ok());
+        // GRU exporter-standard activation triple.
+        let op = build(
+            "GRU",
+            &[
+                attr_i("hidden_size", 4),
+                attr_s("activations", "\"Sigmoid\",\"Tanh\",\"Tanh\""),
+            ],
+        );
+        assert!(op.is_ok());
+    }
+
+    #[test]
+    fn build_accepts_gru_and_lstm_flags() {
+        // linear_before_reset and input_forget are parsed without error; the
+        // numeric behavior of both is covered by tests/new_ops.rs.
+        assert!(build(
+            "GRU",
+            &[attr_i("hidden_size", 4), attr_i("linear_before_reset", 1)]
+        )
+        .is_ok());
+        assert!(build(
+            "LSTM",
+            &[attr_i("hidden_size", 4), attr_i("input_forget", 1)]
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn infer_output_shapes_match_onnx_layout() {
+        // X is [seq=3, batch=2, input_size=5]; hidden_size=7, bidirectional.
+        let op = build(
+            "LSTM",
+            &[
+                attr_i("hidden_size", 7),
+                attr_s("direction", "bidirectional"),
+            ],
+        )
+        .unwrap();
+        let x = Some(vec![3usize, 2, 5]);
+        let outs = op.infer(&[x]).unwrap();
+        assert_eq!(outs[0], vec![3, 2, 2, 7], "Y is [seq, dirs, batch, hidden]");
+        assert_eq!(outs[1], vec![2, 2, 7], "Y_h is [dirs, batch, hidden]");
+        assert_eq!(outs[2], vec![2, 2, 7], "Y_c is [dirs, batch, hidden]");
+    }
+}

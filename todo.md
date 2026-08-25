@@ -454,3 +454,111 @@ gaps and innovative additions worth tracking.
   `-C target-feature=+simd128` for `wasm32-unknown-unknown`; verified with a nightly
   build (`cargo +nightly build --target wasm32-unknown-unknown`). Stable toolchains keep
   working via scalar fallbacks.*
+
+## Phase 8 — Panic-Safety Cleanup, AGILE Detector & OpenCV Parity Demo (2026-08 second follow-up review)
+
+A second platform review (bug/coverage audit) found a handful of low-severity
+panic-risk sites, an untracked spec item (`spec.txt`'s "FAST/AGILE corner
+detection" mention had no AGILE implementation), the still-open visual
+OpenCV-parity demo noted at Phase 3's checkpoint (line 128), and several
+inline-test coverage gaps in `tpt-cv-dnn`'s newer control-flow/recurrent ops
+and `tpt-cv-filter`'s pipeline abstraction.
+
+### Bug fixes
+- [x] `tpt-cv-dnn::backend::wgpu_real::WgpuBackend` — three `cache.lock().unwrap()`
+  sites and one `.expect("pipeline exists")` in `ensure()`/`dispatch_cached()`
+  were poison-unwrap/panic-prone if a prior GPU dispatch panicked mid-cache-write.
+  Switch the locks to `unwrap_or_else(|e| e.into_inner())` and make
+  `dispatch_cached` return `Result<(), DnnError>`, propagated with `?` from
+  `run_node`'s 6 call sites.
+  *Done: all cache locks use poison-tolerant `unwrap_or_else(|e| e.into_inner())`
+  and `dispatch_cached` returns `Result` (the "pipeline exists" expect became an
+  `ok_or(DnnError::Device(...))` lookup).*
+- [x] `demos/tpt-cv-cli/src/main.rs` — `buf_from_rgb` and 5 output-save call
+  sites used `.expect("contiguous")`/`.unwrap()` on `as_contiguous_slice[_mut]()`
+  instead of propagating through the surrounding functions' existing
+  `Result<(), String>` return type.
+  *Done: `buf_from_rgb` now returns `Result<ImageBuf<u8,3>, String>` (with a
+  length check) and every save/buffer site propagates via `?`.*
+
+### AGILE corner detector
+- [x] Implement the AGILE corner detector referenced (unelaborated) in
+  `spec.txt`'s "FAST/AGILE corner detection" line, as a new
+  `crates/tpt-cv-feature/src/agile.rs` module mirroring `fast.rs`'s public API
+  shape (`agile_corners`/`agile_corners_with_scores`). No canonical "AGILE"
+  algorithm is documented in mainstream CV literature; implemented as a
+  gradient-magnitude + local-angle-divergence corner test, distinct from
+  FAST's ring-intensity comparison. Wired into `tpt-cv-feature`'s public API.
+  *Done: AGILE = Angle-Gradient Integrated Local Edge-response. Per pixel, a
+  5x5 window's Sobel gradients are reduced to mean magnitude times direction
+  divergence (`1 - resultant length of unit gradient vectors`), so corners
+  score high while edges/ramps score near zero. Threshold + optional 3x3 NMS;
+  assertion-based tests including four-corner localization on a synthetic
+  square.*
+
+### Visual OpenCV parity demo
+- [x] Add a real (not stub) visual side-by-side demo of `tpt-cv-dnn` vs.
+  OpenCV's `cv2.dnn` running an actual Tiny-YOLOv2 object detector, fetched
+  on demand (`tools/fetch_yolo_tiny.py`, not committed — no git-lfs in this
+  repo) rather than committed to git: a new `tools/opencv_parity_demo.py`
+  (opencv-python) plus a new `demos/tpt-cv-cli/examples/opencv_parity_demo.rs`,
+  producing one composited PNG (`target/opencv_parity/side_by_side.png`) with
+  a numeric box/IoU diff summary. Every op Tiny-YOLOv2 needs (`Conv`,
+  `BatchNormalization`, `LeakyRelu`, `MaxPool`, `Reshape`) is already
+  supported, so this needs no new `tpt-cv-dnn` op work; NMS is done as demo
+  post-processing, not baked into the graph. Does *not* attempt the
+  live-camera document-scanner screenshots/GIFs milestone (line 326), which
+  remains separate, blocked, future work.
+  *Done: the Rust example runs Tiny-YOLOv2 through `tpt-cv-dnn` (identical
+  anchor/cell decode on both sides, threshold 0.30, IoU-NMS 0.45 as demo
+  post-processing), writes normalized boxes to
+  `target/opencv_parity/tptcv_detections.txt` plus an annotated PNG; the
+  Python script mirrors the decode with `cv2.dnn.readNetFromONNX`, matches
+  boxes at IoU >= 0.5 and prints a matched/mean-IoU/min-IoU summary, then
+  composites `side_by_side.png`. Run order:
+  `python tools/fetch_yolo_tiny.py`, the cargo example, then the Python
+  script.*
+
+### Test coverage
+- [x] Add full inline `#[cfg(test)]` coverage to `tpt-cv-dnn`'s
+  `ops_control.rs` (If/Loop/Scan builder validation, including the Loop
+  trip-count safety cap), `ops_recurrent.rs` (LSTM/GRU/RNN builder attribute
+  parsing), and `backend/wgpu_fallback.rs` (currently zero direct unit
+  tests on any of the three).
+  *Done: `ops_control.rs` gained 17 tests (branch selection both ways,
+  missing sub-graph attributes, body-signature validation, trip-count and
+  always-true-condition behavior, an unbounded loop that terminates at
+  `MAX_LOOP_ITERS`, Scan sequence doubling + mismatch errors);
+  `ops_recurrent.rs` gained 9 builder tests (hidden_size requirement, unknown
+  op/direction/activation rejection, activation lists, `linear_before_reset`
+  / `input_forget` flags, ONNX output-shape inference for bidirectional
+  LSTM); `wgpu_fallback.rs` gained 3 tests (construction/naming, CPU
+  delegation on a real Add graph, missing-input error).*
+- [x] Add full inline `#[cfg(test)]` coverage to `tpt-cv-filter::pipeline`
+  (`Stage`, `Pipeline`, `PipelineRunner` — ping-pong buffer reuse across
+  differently-sized frames, size-mismatch rejection, empty-pipeline identity
+  path), currently untested inline.
+  *Done: 4 tests — identity passthrough of an empty pipeline, dst-size
+  mismatch rejection, a full blur→median→canny→erode→dilate→open→close chain
+  re-run through one runner across two frame sizes (exercises ping-pong +
+  scratch resizing), and cross-runner determinism.*
+- [x] Add a handful of targeted direct unit tests to `tpt-cv-dnn`'s
+  `graph.rs` (topological execution order, missing-input error path),
+  `session.rs` (`from_bytes`/`from_bytes_with_backend`/`from_file` error
+  paths), and `backend.rs` (`select_backend()`, `CpuBackend` directly) —
+  these already have indirect coverage via `tests/*.rs` integration tests;
+  this adds direct coverage of currently-untested branches rather than
+  duplicating what integration tests already exercise.
+  *Done: `graph.rs` — out-of-order declaration still executes in dependency
+  order, missing input value and undeclared graph output both error, runtime
+  inputs override same-named initializers; `session.rs` — garbage/truncated
+  bytes and missing file paths error; `backend.rs` — `select_backend()` name
+  contract, direct `CpuBackend` execution and error path.*
+- [x] Strengthen `tpt-cv-feature::fast`'s existing "runs without error" tests
+  with one real position/count assertion (`fast_detects_corners_at_square_corners`)
+  against the module's known synthetic white-square fixture, and give the
+  new `agile.rs` an equivalent assertion-based test from the start.
+  *Done: `fast_detects_corners_at_square_corners` uses a small bright blob
+  whose ring is uniformly darker than its center, so FAST must report the
+  exact blob center plus only boundary-local detections; `agile.rs` ships
+  with four-corner localization, flat-image and tiny-image tests.*

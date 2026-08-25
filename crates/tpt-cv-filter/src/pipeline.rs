@@ -246,3 +246,81 @@ fn apply_stage(
         },
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tpt_cv_core::pixel::Pixel;
+
+    /// Deterministic checkerboard-ish frame with plenty of texture.
+    fn frame(w: usize, h: usize) -> ImageBuf<u8, 1> {
+        let mut f = ImageBuf::<u8, 1>::new(w, h);
+        for y in 0..h {
+            for x in 0..w {
+                let v = (((x / 4) ^ (y / 4)) & 1) * 200 + ((x + y) % 7) * 8;
+                f.as_image_mut().set_pixel(x, y, Pixel::new([v as u8]));
+            }
+        }
+        f
+    }
+
+    #[test]
+    fn empty_pipeline_is_identity() {
+        let src = frame(32, 24);
+        let mut out = ImageBuf::<u8, 1>::new(32, 24);
+        let mut runner = Pipeline::new().runner();
+        assert!(runner.run(&src.as_image(), &mut out.as_image_mut()));
+        for y in 0..24u32 as usize {
+            for x in 0..32 {
+                let expected = src.as_image().row(y)[x].as_f32() as u8;
+                assert_eq!(out.as_image().row(y)[x], expected);
+            }
+        }
+    }
+
+    #[test]
+    fn size_mismatch_is_rejected() {
+        let src = frame(32, 24);
+        let mut out = ImageBuf::<u8, 1>::new(16, 16);
+        let mut runner = Pipeline::new().blur(1.0, 1).runner();
+        assert!(!runner.run(&src.as_image(), &mut out.as_image_mut()));
+    }
+
+    #[test]
+    fn full_chain_runs_and_reuses_buffers_across_sizes() {
+        // First run on a large frame ...
+        let big = frame(64, 48);
+        let mut runner = Pipeline::new()
+            .blur(1.2, 2)
+            .median(1)
+            .canny(40.0, 120.0, 1.0)
+            .erode(Kernel::Cross)
+            .dilate(Kernel::Cross)
+            .open(Kernel::Square)
+            .close(Kernel::Square)
+            .runner();
+        let mut out = ImageBuf::<u8, 1>::new(64, 48);
+        assert!(runner.run(&big.as_image(), &mut out.as_image_mut()));
+
+        // ... then a smaller frame re-runs through the same runner; internal
+        // ping-pong buffers must be reallocated to fit.
+        let small = frame(20, 12);
+        let mut small_out = ImageBuf::<u8, 1>::new(20, 12);
+        assert!(runner.run(&small.as_image(), &mut small_out.as_image_mut()));
+    }
+
+    #[test]
+    fn blur_pipeline_changes_pixels_and_is_deterministic() {
+        let src = frame(48, 48);
+        let mut a = ImageBuf::<u8, 1>::new(48, 48);
+        let mut b = ImageBuf::<u8, 1>::new(48, 48);
+        let build = || Pipeline::new().blur(1.5, 3).runner();
+        let mut ra = build();
+        let mut rb = build();
+        assert!(ra.run(&src.as_image(), &mut a.as_image_mut()));
+        assert!(rb.run(&src.as_image(), &mut b.as_image_mut()));
+        let same =
+            (0..48).all(|y| (0..48).all(|x| a.as_image().row(y)[x] == b.as_image().row(y)[x]));
+        assert!(same, "two runs of the same pipeline must agree");
+    }
+}

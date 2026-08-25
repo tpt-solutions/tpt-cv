@@ -94,3 +94,25 @@ impl Session {
         Self::from_bytes(&bytes)
     }
 }
+
+#[cfg(all(test, feature = "std", feature = "alloc"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn from_bytes_rejects_garbage() {
+        // Not a valid protobuf ONNX payload.
+        assert!(Session::from_bytes(&[0xff, 0xff, 0xff, 0x00]).is_err());
+    }
+
+    #[test]
+    fn from_bytes_rejects_truncated_header() {
+        // A plausible field tag but the buffer ends mid-message.
+        assert!(Session::from_bytes(&[0x08]).is_err());
+    }
+
+    #[test]
+    fn from_file_missing_path_is_an_error() {
+        assert!(Session::from_file("definitely/not/a/real/model.onnx").is_err());
+    }
+}

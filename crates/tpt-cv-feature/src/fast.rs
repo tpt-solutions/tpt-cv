@@ -355,6 +355,39 @@ mod tests {
     }
 
     #[test]
+    fn fast_detects_corners_at_square_corners() {
+        // Small bright blob on black: from the blob's center pixel, all 16
+        // ring pixels (radius 3) are darker than the center by more than the
+        // threshold, so FAST must report exactly that center as a corner.
+        const N: usize = 21;
+        let mut src = ImageBuf::<u8, 1>::new(N, N);
+        for y in 0..N {
+            for x in 0..N {
+                let inside = (8..13).contains(&x) && (8..13).contains(&y);
+                let v = if inside { 255u8 } else { 0u8 };
+                src.as_image_mut().set_pixel(x, y, Pixel::new([v]));
+            }
+        }
+
+        let (corners, scores) = fast_corners_with_scores(&src.as_image(), 100u8, true);
+        assert_eq!(corners.len(), scores.len());
+        assert!(
+            corners.iter().any(|p| p.x == 10 && p.y == 10),
+            "FAST must detect the blob center (10,10); got {corners:?}"
+        );
+        assert!(scores.iter().all(|&s| s > 0));
+        // Every detection must sit on the blob boundary region.
+        for p in &corners {
+            assert!(
+                (5..=15).contains(&p.x) && (5..=15).contains(&p.y),
+                "detection at ({},{}) far from blob",
+                p.x,
+                p.y
+            );
+        }
+    }
+
+    #[test]
     fn fast_with_scores() {
         // Create an image with a clear corner
         let mut src = ImageBuf::<u8, 1>::new(40, 40);
