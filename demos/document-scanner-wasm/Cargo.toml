@@ -14,7 +14,7 @@ publish = false
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-frame-source = { path = "../frame-source" }
+frame-source = { path = "../frame-source", version = "0.1.0" }
 tpt-cv-core = { workspace = true }
 tpt-cv-filter = { workspace = true }
 tpt-cv-geo = { workspace = true }

@@ -11,7 +11,7 @@ categories.workspace = true
 publish = false
 
 [dependencies]
-frame-source = { path = "../frame-source" }
+frame-source = { path = "../frame-source", version = "0.1.0" }
 tpt-cv-core = { workspace = true }
 tpt-cv-filter = { workspace = true }
 
