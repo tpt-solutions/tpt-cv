@@ -45,7 +45,12 @@ pub struct Graph {
 impl Graph {
     /// Build a graph from a parsed ONNX model.
     pub fn from_model(model: &ModelProto) -> Result<Graph> {
-        let g = &model.graph;
+        Self::from_proto(&model.graph)
+    }
+
+    /// Build a graph from a parsed `GraphProto` (top-level or nested inside
+    /// control-flow operator attributes).
+    pub fn from_proto(g: &crate::onnx::GraphProto) -> Result<Graph> {
         let mut initializers = BTreeMap::new();
         for proto in &g.initializers {
             let tensor = onnx::tensor_from_proto(proto)?;
@@ -324,6 +329,15 @@ impl Graph {
                     Some(t) => ins.push(t),
                     None => return Err(DnnError::Graph("missing input value")),
                 }
+            }
+            // Control-flow operators allocate their own outputs (their shapes
+            // depend on sub-graph execution), so shape inference is skipped.
+            if node.op.allocates_outputs() {
+                let outputs = node.op.run_dynamic(&ins)?;
+                for (name, out) in node.outputs.iter().zip(outputs) {
+                    store.insert(name.clone(), out);
+                }
+                continue;
             }
             let shapes = Self::node_shapes(node, &ins)?;
             let dtype = ins

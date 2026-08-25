@@ -39,10 +39,21 @@ pub trait Operator: Send + Sync {
 
     /// Static shape inference. `inputs` are `Some(shape)` for known inputs
     /// (initializers or already-computed tensors) and `None` for dynamic ones.
-    fn infer(&self, inputs: &[Option<Vec<usize>>]) -> Result<Vec<Vec<usize>>>;
+    /// Control-flow operators that allocate their own outputs
+    /// ([`Operator::allocates_outputs`]) never call this.
+    fn infer(&self, inputs: &[Option<Vec<usize>>]) -> Result<Vec<Vec<usize>>> {
+        let _ = inputs;
+        Err(DnnError::Infer("operator does not support shape inference"))
+    }
 
     /// Execute on CPU, writing into preallocated `outputs` (sized by `infer`).
-    fn run(&self, inputs: &[&Tensor], outputs: &mut [Tensor]) -> Result<()>;
+    /// Operators that allocate their own outputs implement
+    /// [`Operator::run_dynamic`] instead.
+    fn run(&self, inputs: &[&Tensor], outputs: &mut [Tensor]) -> Result<()> {
+        let _ = inputs;
+        let _ = outputs;
+        Err(DnnError::Unsupported("operator requires dynamic outputs"))
+    }
 
     // Attribute accessors used by the GPU backend to reconstruct kernel
     // parameters. Default to "unknown" so callers fall back to CPU.
@@ -80,13 +91,28 @@ pub trait Operator: Send + Sync {
     fn op_auto_pad(&self) -> alloc::string::String {
         alloc::string::String::new()
     }
+
+    /// Whether the operator allocates its own output tensors at run time
+    /// (control-flow operators whose output shapes depend on sub-graph
+    /// execution). When `true`, the executor calls [`Operator::run_dynamic`]
+    /// instead of preallocating outputs from shape inference.
+    fn allocates_outputs(&self) -> bool {
+        false
+    }
+
+    /// Allocate and compute the outputs at run time. Only called when
+    /// [`Operator::allocates_outputs`] returns `true`.
+    fn run_dynamic(&self, inputs: &[&Tensor]) -> Result<Vec<Tensor>> {
+        let _ = inputs;
+        Err(DnnError::Unsupported("run_dynamic not implemented"))
+    }
 }
 
 fn attr<'a>(attrs: &'a [Attribute], name: &str) -> Option<&'a Attribute> {
     attrs.iter().find(|a| a.name == name)
 }
 
-fn attr_int(attrs: &[Attribute], name: &str, default: i64) -> i64 {
+pub(crate) fn attr_int(attrs: &[Attribute], name: &str, default: i64) -> i64 {
     // ONNX exporters may serialize a scalar-int attribute (e.g. Softmax
     // `axis`) as either an `int64` (`i`, field 2) or a `float` (`f`, field 3);
     // exactly one value field is ever set per attribute, so fall back to the
@@ -107,7 +133,7 @@ fn attr_float(attrs: &[Attribute], name: &str, default: f32) -> f32 {
     attr(attrs, name).map(|a| a.f).unwrap_or(default)
 }
 
-fn attr_str(attrs: &[Attribute], name: &str, default: &str) -> alloc::string::String {
+pub(crate) fn attr_str(attrs: &[Attribute], name: &str, default: &str) -> alloc::string::String {
     attr(attrs, name)
         .map(|a| a.s.clone())
         .unwrap_or_else(|| default.to_string())
@@ -218,6 +244,8 @@ pub struct Conv {
     dilations: Vec<usize>,
     group: usize,
     auto_pad: alloc::string::String,
+    /// Spatial dimensionality: 2 (NCHW) or 3 (NCDHW).
+    spatial: usize,
 }
 
 impl Conv {
@@ -228,31 +256,39 @@ impl Conv {
         } else {
             return Err(DnnError::Unsupported("Conv requires kernel_shape"));
         };
+        let spatial = kernel_shape.len();
+        let two = vec![1usize; spatial];
         let strides = if let Some(a) = attr(attrs, "strides") {
             a.ints_usize()
         } else {
-            vec![1, 1]
+            two.clone()
         };
         let dilations = if let Some(a) = attr(attrs, "dilations") {
             a.ints_usize()
         } else {
-            vec![1, 1]
+            two.clone()
         };
         let auto_pad = attr_str(attrs, "auto_pad", "");
         let pads = if let Some(a) = attr(attrs, "pads") {
             a.ints_usize()
         } else {
-            vec![0, 0, 0, 0]
+            vec![0; 2 * spatial]
         };
         let group = attr_int(attrs, "group", 1) as usize;
-        if kernel_shape.len() != 2 {
-            return Err(DnnError::Unsupported("Conv requires 2-D kernel_shape"));
+        if spatial != 2 && spatial != 3 {
+            return Err(DnnError::Unsupported(
+                "Conv requires 2-D or 3-D kernel_shape",
+            ));
         }
-        if strides.len() != 2 {
-            return Err(DnnError::Unsupported("Conv requires 2-D strides"));
+        if strides.len() != spatial {
+            return Err(DnnError::Unsupported(
+                "Conv strides must match spatial dims",
+            ));
         }
-        if dilations.len() != 2 {
-            return Err(DnnError::Unsupported("Conv requires 2-D dilations"));
+        if dilations.len() != spatial {
+            return Err(DnnError::Unsupported(
+                "Conv dilations must match spatial dims",
+            ));
         }
         if kernel_shape.contains(&0) {
             return Err(DnnError::ValueError("Conv kernel dimension must be > 0"));
@@ -273,27 +309,30 @@ impl Conv {
             dilations,
             group,
             auto_pad,
+            spatial,
         })
     }
 
-    fn pad(&self, in_size: usize, k: usize, d: usize, dim_index: usize) -> (usize, usize) {
+    /// Resolve `(begin, end)` padding for one spatial dimension.
+    fn pad(&self, in_size: usize, dim_index: usize) -> (usize, usize) {
         if !self.auto_pad.is_empty() && self.auto_pad != "NOTSET" {
-            let out = (in_size + k - 1) / self.strides[dim_index] + 1;
-            let total_pad =
-                ((out - 1) * self.strides[dim_index] + (k - 1) * d + 1).saturating_sub(in_size);
+            let out = (in_size + self.kernel_shape[dim_index] - 1) / self.strides[dim_index] + 1;
+            let total_pad = ((out - 1) * self.strides[dim_index]
+                + (self.kernel_shape[dim_index] - 1) * self.dilations[dim_index]
+                + 1)
+            .saturating_sub(in_size);
             let p0 = total_pad / 2;
             let p1 = total_pad - p0;
             return (p0, p1);
         }
-        // Explicit pads: [x_begin, y_begin, x_end, y_end]
-        let p = if self.pads.len() == 4 {
-            self.pads.clone()
-        } else if self.pads.len() == 2 {
-            vec![self.pads[0], self.pads[1], self.pads[0], self.pads[1]]
-        } else {
-            vec![0, 0, 0, 0]
-        };
-        (p[dim_index], p[dim_index + 2])
+        match self.pads.len() {
+            // [h_begin, w_begin(, d_begin), h_end, w_end(, d_end)] or symmetric.
+            n if n == self.spatial => (self.pads[dim_index], self.pads[dim_index]),
+            n if n == 2 * self.spatial => {
+                (self.pads[dim_index], self.pads[self.spatial + dim_index])
+            }
+            _ => (0, 0),
+        }
     }
 }
 
@@ -319,12 +358,39 @@ impl Operator for Conv {
     fn infer(&self, inputs: &[Option<Vec<usize>>]) -> Result<Vec<Vec<usize>>> {
         let x = inputs[0].clone().ok_or(DnnError::Infer("Conv X"))?;
         let w = inputs[1].clone().ok_or(DnnError::Infer("Conv W"))?;
-        let (n, _c_in, hin, win) = (x[0], x[1], x[2], x[3]);
         let c_out = w[0];
+        if x.len() == 5 {
+            // 3-D NCDHW convolution.
+            let (n, _c_in, din, hin, win) = (x[0], x[1], x[2], x[3], x[4]);
+            let mut out = vec![n, c_out];
+            let in_dims = [din, hin, win];
+            for (d, &ind) in in_dims.iter().enumerate() {
+                let (p0, p1) = self.pad(ind, d);
+                let kern = self.dilations[d]
+                    .checked_mul(
+                        self.kernel_shape[d]
+                            .checked_sub(1)
+                            .ok_or(DnnError::ValueError("Conv bad kernel"))?,
+                    )
+                    .ok_or(DnnError::ShapeMismatch("Conv dilation overflow"))?;
+                let padded = ind
+                    .checked_add(p0)
+                    .and_then(|v| v.checked_add(p1))
+                    .ok_or(DnnError::ShapeMismatch("Conv padded dim overflow"))?;
+                let num = padded
+                    .checked_sub(kern)
+                    .and_then(|v| v.checked_sub(1))
+                    .ok_or(DnnError::ShapeMismatch("Conv output dim underflow"))?;
+                out.push(num / self.strides[d] + 1);
+            }
+            validate_shape(&out)?;
+            return Ok(vec![out]);
+        }
+        let (n, _c_in, hin, win) = (x[0], x[1], x[2], x[3]);
         let k_h = self.kernel_shape[0];
         let k_w = self.kernel_shape[1];
-        let (pt, pb) = self.pad(hin, k_h, self.dilations[0], 0);
-        let (pl, pr) = self.pad(win, k_w, self.dilations[1], 1);
+        let (pt, pb) = self.pad(hin, 0);
+        let (pl, pr) = self.pad(win, 1);
         let kern_h = self.dilations[0]
             .checked_mul(
                 k_h.checked_sub(1)
@@ -360,6 +426,9 @@ impl Operator for Conv {
         Ok(vec![shape])
     }
     fn run(&self, inputs: &[&Tensor], outputs: &mut [Tensor]) -> Result<()> {
+        if inputs[0].rank() == 5 {
+            return conv3d_run(self, inputs, outputs);
+        }
         let x = inputs[0];
         let w = inputs[1];
         let bias = inputs.get(2).map(|t| t.data());
@@ -383,8 +452,8 @@ impl Operator for Conv {
                 return Err(DnnError::ShapeMismatch("Conv bias length mismatch"));
             }
         }
-        let (pt, _pb) = self.pad(h, k_h, self.dilations[0], 0);
-        let (pl, _pr) = self.pad(win, k_w, self.dilations[1], 1);
+        let (pt, _pb) = self.pad(h, 0);
+        let (pl, _pr) = self.pad(win, 1);
         let out_h = outputs[0].shape()[2];
         let out_w = outputs[0].shape()[3];
         let xd = x.data();
@@ -434,6 +503,112 @@ impl Operator for Conv {
         }
         Ok(())
     }
+}
+
+// ---------------------------------------------------------------------------
+// 3-D convolution (NCDHW) kernel
+// ---------------------------------------------------------------------------
+
+/// 3-D (`NCDHW`) convolution kernel. Weight layout is
+/// `[C_out, C_in / group, kD, kH, kW]`; optional bias is `[C_out]`.
+fn conv3d_run(k: &Conv, inputs: &[&Tensor], outputs: &mut [Tensor]) -> Result<()> {
+    let x = inputs[0];
+    let w = inputs[1];
+    let bias = inputs.get(2).map(|t| t.data());
+    if x.rank() != 5 || w.rank() != 5 {
+        return Err(DnnError::ShapeMismatch("Conv3D expects rank-5 x/w"));
+    }
+    let (n, c_in, din, h, win) = (
+        x.shape()[0],
+        x.shape()[1],
+        x.shape()[2],
+        x.shape()[3],
+        x.shape()[4],
+    );
+    let c_out = w.shape()[0];
+    let group = k.group;
+    if !c_in.is_multiple_of(group) || !c_out.is_multiple_of(group) {
+        return Err(DnnError::ShapeMismatch(
+            "Conv group does not divide input/output channels",
+        ));
+    }
+    let c_in_g = c_in / group;
+    let (kd, kh, kw) = (k.kernel_shape[0], k.kernel_shape[1], k.kernel_shape[2]);
+    let expected_w = c_out * c_in_g * kd * kh * kw;
+    if w.numel() != expected_w {
+        return Err(DnnError::ShapeMismatch("Conv weight shape mismatch"));
+    }
+    if let Some(b) = bias {
+        if b.len() != c_out {
+            return Err(DnnError::ShapeMismatch("Conv bias length mismatch"));
+        }
+    }
+    let in_dims = [din, h, win];
+    let out_shape = outputs[0].shape();
+    let out_dims = [out_shape[2], out_shape[3], out_shape[4]];
+    let pads: Vec<(usize, usize)> = (0..3).map(|d| k.pad(in_dims[d], d)).collect();
+    let od = outputs[0].data_mut();
+    let xd = x.data();
+    let wd = w.data();
+
+    for bn in 0..n {
+        for g in 0..group {
+            let in_off = g * c_in_g;
+            let out_off = g * (c_out / group);
+            for oc in 0..(c_out / group) {
+                let wt_base = (out_off + oc) * (c_in_g * kd * kh * kw);
+                for oz in 0..out_dims[0] {
+                    let sz = oz as isize * k.strides[0] as isize - pads[0].0 as isize;
+                    for oy in 0..out_dims[1] {
+                        let sy = oy as isize * k.strides[1] as isize - pads[1].0 as isize;
+                        for ox in 0..out_dims[2] {
+                            let sx = ox as isize * k.strides[2] as isize - pads[2].0 as isize;
+                            let mut acc = 0.0f32;
+                            for ic in 0..c_in_g {
+                                let xc = in_off + ic;
+                                for kz in 0..kd {
+                                    let z = sz + kz as isize * k.dilations[0] as isize;
+                                    if z < 0 || z >= din as isize {
+                                        continue;
+                                    }
+                                    let z = z as usize;
+                                    for ky in 0..kh {
+                                        let y = sy + ky as isize * k.dilations[1] as isize;
+                                        if y < 0 || y >= h as isize {
+                                            continue;
+                                        }
+                                        let y = y as usize;
+                                        for kx in 0..kw {
+                                            let xx = sx + kx as isize * k.dilations[2] as isize;
+                                            if xx < 0 || xx >= win as isize {
+                                                continue;
+                                            }
+                                            let xx = xx as usize;
+                                            let xv = xd
+                                                [(((bn * c_in + xc) * din + z) * h + y) * win + xx];
+                                            let wv =
+                                                wd[wt_base + ((ic * kd + kz) * kh + ky) * kw + kx];
+                                            acc += xv * wv;
+                                        }
+                                    }
+                                }
+                            }
+                            if let Some(b) = bias {
+                                acc += b[out_off + oc];
+                            }
+                            let idx = ((((bn * c_out + out_off + oc) * out_dims[0]) + oz)
+                                * out_dims[1]
+                                + oy)
+                                * out_dims[2]
+                                + ox;
+                            od[idx] = acc;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -1157,6 +1332,127 @@ fn operand_batch_index(bcast: &[usize], sb: &[usize], n: usize) -> usize {
         stride *= sb[i].max(1);
     }
     off
+}
+
+// ---------------------------------------------------------------------------
+// MatMulInteger
+// ---------------------------------------------------------------------------
+
+/// `MatMulInteger` — integer matrix multiply on quantized operands:
+///
+/// ```text
+/// y[m, n] = Σ_k (a[m, k] - a_zp[k]) * (b[k, n] - b_zp[n])
+/// ```
+///
+/// Operands are `uint8`/`int8` values stored in the `f32` activation buffer.
+/// Zero points may be scalars or vectors (per-row of `A` / per-column of `B`).
+/// The integer-32 result is stored exactly as integral `f32` values tagged
+/// `Int32`.
+pub struct MatMulInteger;
+
+impl Operator for MatMulInteger {
+    fn op_type(&self) -> &'static str {
+        "MatMulInteger"
+    }
+    fn infer(&self, inputs: &[Option<Vec<usize>>]) -> Result<Vec<Vec<usize>>> {
+        let a = inputs[0]
+            .clone()
+            .ok_or(DnnError::Infer("MatMulInteger A"))?;
+        let b = inputs[1]
+            .clone()
+            .ok_or(DnnError::Infer("MatMulInteger B"))?;
+        let shape = matmul_shape(&a, &b)?;
+        Ok(vec![shape])
+    }
+    fn run(&self, inputs: &[&Tensor], outputs: &mut [Tensor]) -> Result<()> {
+        if inputs.len() < 2 {
+            return Err(DnnError::ValueError("MatMulInteger needs A and B"));
+        }
+        outputs[0].set_dtype(DataType::Int32);
+        // Logical [batch, M, K] / [batch, K, N] views with broadcasting on the
+        // leading dims (same semantics as the float `MatMul`).
+        let a = inputs[0];
+        let b = inputs[1];
+        let a_1d = a.rank() == 1;
+        let b_1d = b.rank() == 1;
+        let a_log: Vec<usize> = if a_1d {
+            alloc::vec![1, a.shape()[0]]
+        } else {
+            a.shape().to_vec()
+        };
+        let b_log: Vec<usize> = if b_1d {
+            alloc::vec![b.shape()[0], 1]
+        } else {
+            b.shape().to_vec()
+        };
+        let m = a_log[a_log.len() - 2];
+        let ka = a_log[a_log.len() - 1];
+        let kb = b_log[b_log.len() - 2];
+        if ka != kb {
+            return Err(DnnError::ShapeMismatch("MatMulInteger inner dim mismatch"));
+        }
+        let nn = b_log[b_log.len() - 1];
+        let a_batch = &a_log[..a_log.len() - 2];
+        let b_batch = &b_log[..b_log.len() - 2];
+        let nb = a_batch.len().max(b_batch.len());
+        let mut batch = alloc::vec![1usize; nb];
+        for i in 0..nb {
+            let ai = if i < nb - a_batch.len() {
+                1
+            } else {
+                a_batch[i - (nb - a_batch.len())]
+            };
+            let bi = if i < nb - b_batch.len() {
+                1
+            } else {
+                b_batch[i - (nb - b_batch.len())]
+            };
+            if ai != bi && ai != 1 && bi != 1 {
+                return Err(DnnError::ShapeMismatch("MatMulInteger batch broadcast"));
+            }
+            batch[i] = ai.max(bi);
+        }
+
+        // Zero points: scalar, per-row (length M) for A, per-column (N) for B.
+        let azp_t = inputs.get(2).copied();
+        let bzp_t = inputs.get(3).copied();
+        let azp = azp_t.map(|t| t.data().to_vec()).unwrap_or_default();
+        let bzp = bzp_t.map(|t| t.data().to_vec()).unwrap_or_default();
+
+        let ad = a.data();
+        let bd = b.data();
+        let od = outputs[0].data_mut();
+        for bi in 0..batch.iter().product::<usize>() {
+            let a_bi = operand_batch_index(&batch, a_batch, bi);
+            let b_bi = operand_batch_index(&batch, b_batch, bi);
+            let a_off = a_bi * m * ka;
+            let b_off = b_bi * kb * nn;
+            for i in 0..m {
+                let azp_i = match azp.len() {
+                    0 => 0.0f32,
+                    1 => azp[0],
+                    len if len == m => azp[i],
+                    _ => return Err(DnnError::ShapeMismatch("MatMulInteger a_zero_point")),
+                };
+                for j in 0..nn {
+                    let mut acc = 0i64;
+                    for k in 0..ka {
+                        let av = ad[a_off + i * ka + k] as i64;
+                        let bv = bd[b_off + k * nn + j] as i64;
+                        let bzp_v = match bzp.len() {
+                            0 => 0i64,
+                            1 => bzp[0] as i64,
+                            len if len == nn => bzp[j] as i64,
+                            _ => return Err(DnnError::ShapeMismatch("MatMulInteger b_zero_point")),
+                        };
+                        acc += (av - azp_i as i64) * (bv - bzp_v);
+                    }
+                    od[bi * m * nn + i * nn + j] = acc as f32;
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -2255,9 +2551,22 @@ fn saturation_range(dtype: Option<DataType>) -> (f32, f32) {
 ///
 /// The runtime stores activations as `f32`, so the quantized output is kept
 /// as exact integer values in the `f32` buffer with the element type tag of
-/// the zero-point input (`Uint8` when omitted). Per-axis scales are not
-/// supported; the scale must be scalar.
-pub struct QuantizeLinear;
+/// the zero-point input (`Uint8` when omitted). Scales may be per-axis
+/// (`axis`, default 1).
+#[derive(Debug, Clone)]
+pub struct QuantizeLinear {
+    /// Axis for per-axis scales (negative indexing supported).
+    axis: isize,
+}
+
+impl QuantizeLinear {
+    /// Build a kernel from parsed attributes.
+    pub fn new(attrs: &[Attribute]) -> Self {
+        QuantizeLinear {
+            axis: attr_int(attrs, "axis", 1) as isize,
+        }
+    }
+}
 
 impl Operator for QuantizeLinear {
     fn op_type(&self) -> &'static str {
@@ -2273,25 +2582,53 @@ impl Operator for QuantizeLinear {
     }
     fn run(&self, inputs: &[&Tensor], outputs: &mut [Tensor]) -> Result<()> {
         let x = inputs[0];
-        let scale = inputs
+        let scales = inputs
             .get(1)
-            .map(|s| s.data()[0])
+            .map(|s| s.data().to_vec())
             .ok_or(DnnError::ValueError("QuantizeLinear requires y_scale"))?;
+        if scales.is_empty() || scales.iter().any(|&s| s <= 0.0) {
+            return Err(DnnError::ValueError(
+                "QuantizeLinear scales must be non-empty and > 0",
+            ));
+        }
         let zt = inputs.get(2).copied();
-        let zp = zt.map(|t| t.data()[0]).unwrap_or(0.0);
+        let zps: Vec<f32> = zt.map(|t| t.data().to_vec()).unwrap_or_else(|| vec![0.0]);
         let (qmin, qmax) = saturation_range(zt.map(|t| t.dtype()));
         let xd = x.data();
         let od = outputs[0].data_mut();
-        for (o, &v) in od.iter_mut().zip(xd.iter()) {
-            *o = quantize_value(v, scale, zp, qmin, qmax);
+        if scales.len() == 1 && zps.len() == 1 {
+            for (o, &v) in od.iter_mut().zip(xd.iter()) {
+                *o = quantize_value(v, scales[0], zps[0], qmin, qmax);
+            }
+        } else {
+            let axis = resolve_axis(self.axis, x.rank())?;
+            for (i, o) in od.iter_mut().enumerate() {
+                let sc = channel_param(x.shape(), axis, &scales, i);
+                let zp = channel_param(x.shape(), axis, &zps, i);
+                *o = quantize_value(xd[i], sc, zp, qmin, qmax);
+            }
         }
         Ok(())
     }
 }
 
 /// `DequantizeLinear` — the inverse mapping:
-/// `x = (y - y_zero_point) * y_scale`. Scalar scale only.
-pub struct DequantizeLinear;
+/// `x = (y - y_zero_point) * y_scale`. Scales may be per-axis (`axis`,
+/// default 1).
+#[derive(Debug, Clone)]
+pub struct DequantizeLinear {
+    /// Axis for per-axis scales (negative indexing supported).
+    axis: isize,
+}
+
+impl DequantizeLinear {
+    /// Build a kernel from parsed attributes.
+    pub fn new(attrs: &[Attribute]) -> Self {
+        DequantizeLinear {
+            axis: attr_int(attrs, "axis", 1) as isize,
+        }
+    }
+}
 
 impl Operator for DequantizeLinear {
     fn op_type(&self) -> &'static str {
@@ -2307,18 +2644,53 @@ impl Operator for DequantizeLinear {
     }
     fn run(&self, inputs: &[&Tensor], outputs: &mut [Tensor]) -> Result<()> {
         let y = inputs[0];
-        let scale = inputs
+        let scales = inputs
             .get(1)
-            .map(|s| s.data()[0])
+            .map(|s| s.data().to_vec())
             .ok_or(DnnError::ValueError("DequantizeLinear requires y_scale"))?;
-        let zp = inputs.get(2).map(|t| t.data()[0]).unwrap_or(0.0);
+        if scales.is_empty() || scales.iter().any(|&s| s <= 0.0) {
+            return Err(DnnError::ValueError(
+                "DequantizeLinear scales must be non-empty and > 0",
+            ));
+        }
+        let zps: Vec<f32> = inputs
+            .get(2)
+            .map(|t| t.data().to_vec())
+            .unwrap_or_else(|| vec![0.0]);
         let yd = y.data();
         let od = outputs[0].data_mut();
-        for (o, &q) in od.iter_mut().zip(yd.iter()) {
-            *o = (q - zp) * scale;
+        if scales.len() == 1 && zps.len() == 1 {
+            for (o, &q) in od.iter_mut().zip(yd.iter()) {
+                *o = (q - zps[0]) * scales[0];
+            }
+        } else {
+            let axis = resolve_axis(self.axis, y.rank())?;
+            for (i, o) in od.iter_mut().enumerate() {
+                let sc = channel_param(y.shape(), axis, &scales, i);
+                let zp = channel_param(y.shape(), axis, &zps, i);
+                *o = (yd[i] - zp) * sc;
+            }
         }
         Ok(())
     }
+}
+
+/// Resolve a possibly-negative ONNX axis into a valid dimension index.
+fn resolve_axis(axis: isize, rank: usize) -> Result<usize> {
+    let resolved = if axis < 0 { rank as isize + axis } else { axis };
+    if resolved < 0 || resolved as usize >= rank {
+        return Err(DnnError::ShapeMismatch("axis out of range"));
+    }
+    Ok(resolved as usize)
+}
+
+/// Pick the per-channel parameter (scale or zero point) that owns the given
+/// flat element index along `axis`.
+fn channel_param(shape: &[usize], axis: usize, params: &[f32], flat: usize) -> f32 {
+    let inner: usize = shape[axis + 1..].iter().product();
+    let dim = shape[axis];
+    let c = flat.checked_div(inner).map(|v| v % dim).unwrap_or(0);
+    params.get(c).copied().unwrap_or(params[0])
 }
 
 /// `QLinearConv` — integer convolution on quantized tensors:
@@ -2330,14 +2702,18 @@ impl Operator for DequantizeLinear {
 ///
 /// Inputs follow ONNX order: `x, x_scale, x_zero_point, w, w_scale,
 /// w_zero_point, y_scale, y_zero_point [, B]`. NCHW, 2-D kernels; explicit
-/// `pads` and dilation are supported, `group` must be 1. Like
-/// [`QuantizeLinear`], quantized values are stored exactly in the `f32`
-/// activation buffer.
+/// `pads`, dilation, `group`, and per-axis `y_scale`/`y_zero_point`
+/// (`axis`, default 1) are supported. Like [`QuantizeLinear`], quantized
+/// values are stored exactly in the `f32` activation buffer.
 pub struct QLinearConv {
     kernel_shape: Vec<usize>,
     strides: Vec<usize>,
     pads: Vec<usize>,
     dilations: Vec<usize>,
+    /// Grouped-convolution group count.
+    group: usize,
+    /// Axis for per-axis `y_scale` (default 1, i.e. per-output-channel).
+    y_axis: isize,
 }
 
 impl QLinearConv {
@@ -2358,6 +2734,11 @@ impl QLinearConv {
             Some(a) => a.ints_usize(),
             None => vec![0, 0, 0, 0],
         };
+        let group = attr_int(attrs, "group", 1) as usize;
+        let y_axis = attr_int(attrs, "axis", 1) as isize;
+        if group == 0 {
+            return Err(DnnError::ValueError("QLinearConv group must be > 0"));
+        }
         if kernel_shape.len() != 2 || strides.len() != 2 || dilations.len() != 2 {
             return Err(DnnError::Unsupported(
                 "QLinearConv requires 2-D kernel_shape/strides/dilations",
@@ -2378,6 +2759,8 @@ impl QLinearConv {
             strides,
             pads: p,
             dilations,
+            group,
+            y_axis,
         })
     }
 
@@ -2444,11 +2827,16 @@ fn qlinear_conv_run(k: &QLinearConv, inputs: &[&Tensor], outputs: &mut [Tensor])
     let wzp = inputs[5].data()[0];
     const Y_SCALE_IDX: usize = 6;
     const Y_ZP_IDX: usize = 7;
-    let ys = inputs[Y_SCALE_IDX].data()[0];
-    let yzp = inputs[Y_ZP_IDX].data()[0];
+    let y_scales = inputs[Y_SCALE_IDX].data().to_vec();
+    let y_zps = inputs[Y_ZP_IDX].data().to_vec();
     let bias = inputs.get(8).map(|t| t.data());
-    if ys <= 0.0 || xs <= 0.0 || ws <= 0.0 {
+    if xs <= 0.0 || ws <= 0.0 {
         return Err(DnnError::ValueError("QLinearConv scales must be > 0"));
+    }
+    if y_scales.is_empty() || y_scales.iter().any(|&s| s <= 0.0) || y_zps.is_empty() {
+        return Err(DnnError::ValueError(
+            "QLinearConv y_scale/y_zero_point must be non-empty (scales > 0)",
+        ));
     }
 
     let x_shape = x.shape();
@@ -2465,14 +2853,20 @@ fn qlinear_conv_run(k: &QLinearConv, inputs: &[&Tensor], outputs: &mut [Tensor])
     }
     let c_out = w_shape[0];
     let c_in_g = w_shape[1];
+    let group = k.group;
+    if !c_in.is_multiple_of(group) || !c_out.is_multiple_of(group) {
+        return Err(DnnError::ShapeMismatch(
+            "QLinearConv group does not divide input/output channels",
+        ));
+    }
+    if c_in_g * group != c_in {
+        return Err(DnnError::ShapeMismatch("QLinearConv weight shape mismatch"));
+    }
     let kh = k.kernel_shape[0];
     let kw = k.kernel_shape[1];
     let expected_w = c_out * c_in_g * kh * kw;
     if w.numel() != expected_w {
         return Err(DnnError::ShapeMismatch("QLinearConv weight shape mismatch"));
-    }
-    if c_in_g != c_in {
-        return Err(DnnError::Unsupported("QLinearConv grouped conv"));
     }
 
     let pt = k.pad_begin(0);
@@ -2480,47 +2874,71 @@ fn qlinear_conv_run(k: &QLinearConv, inputs: &[&Tensor], outputs: &mut [Tensor])
     let out_h = outputs[0].shape()[2];
     let out_w = outputs[0].shape()[3];
 
+    // Per-axis `y_scale`/`y_zero_point` resolve along the output-channel axis
+    // (default 1); scalar tensors behave identically to before.
+    let y_axis_resolved = resolve_axis(k.y_axis, 4)?;
+    let c_out_g = c_out / group;
+    let out_shape = outputs[0].shape();
+    let out_inner: usize = out_shape[2..].iter().product();
+    let requant_per_oc: Vec<f32> = (0..c_out)
+        .map(|oc| {
+            let ys_c = channel_param(out_shape, y_axis_resolved, &y_scales, out_inner * oc);
+            xs * ws / ys_c
+        })
+        .collect();
+    let yzp_per_oc: Vec<f32> = (0..c_out)
+        .map(|oc| channel_param(out_shape, y_axis_resolved, &y_zps, out_inner * oc))
+        .collect();
+
     let xd = x.data();
     let wd = w.data();
     let od = outputs[0].data_mut();
-    let requant = xs * ws / ys;
     let (qmin, qmax) = saturation_range(Some(inputs[Y_ZP_IDX].dtype()));
 
     for bn in 0..n {
-        for oc in 0..c_out {
-            let wt_base = oc * c_in_g * kh * kw;
-            for oh in 0..out_h {
-                let sh = oh as isize * k.strides[0] as isize - pt as isize;
-                for ow in 0..out_w {
-                    let sw = ow as isize * k.strides[1] as isize - pl as isize;
-                    // Integer accumulation: exact for int8 activations/weights.
-                    let mut acc = 0i64;
-                    for ic in 0..c_in_g {
-                        for ky in 0..kh {
-                            let y = sh + ky as isize * k.dilations[0] as isize;
-                            if y < 0 || y >= h as isize {
-                                continue;
-                            }
-                            let y = y as usize;
-                            for kx in 0..kw {
-                                let xx = sw + kx as isize * k.dilations[1] as isize;
-                                if xx < 0 || xx >= win as isize {
+        for g in 0..group {
+            let in_off = g * c_in_g;
+            let out_off = g * c_out_g;
+            for oc in 0..c_out_g {
+                let global_oc = out_off + oc;
+                let wt_base = global_oc * c_in_g * kh * kw;
+                // Requantization factor for this output channel.
+                let requant = requant_per_oc[global_oc];
+                let yzp_c = yzp_per_oc[global_oc];
+                for oh in 0..out_h {
+                    let sh = oh as isize * k.strides[0] as isize - pt as isize;
+                    for ow in 0..out_w {
+                        let sw = ow as isize * k.strides[1] as isize - pl as isize;
+                        // Integer accumulation: exact for int8 activations/weights.
+                        let mut acc = 0i64;
+                        for ic in 0..c_in_g {
+                            let xc = in_off + ic;
+                            for ky in 0..kh {
+                                let y = sh + ky as isize * k.dilations[0] as isize;
+                                if y < 0 || y >= h as isize {
                                     continue;
                                 }
-                                let xx = xx as usize;
-                                let xv = xd[((bn * c_in + ic) * h + y) * win + xx];
-                                let wv = wd[wt_base + (ic * kh + ky) * kw + kx];
-                                acc += (xv as i64 - xzp as i64) * (wv as i64 - wzp as i64);
+                                let y = y as usize;
+                                for kx in 0..kw {
+                                    let xx = sw + kx as isize * k.dilations[1] as isize;
+                                    if xx < 0 || xx >= win as isize {
+                                        continue;
+                                    }
+                                    let xx = xx as usize;
+                                    let xv = xd[((bn * c_in + xc) * h + y) * win + xx];
+                                    let wv = wd[wt_base + (ic * kh + ky) * kw + kx];
+                                    acc += (xv as i64 - xzp as i64) * (wv as i64 - wzp as i64);
+                                }
                             }
                         }
+                        if let Some(b) = bias {
+                            acc += b[global_oc] as i64;
+                        }
+                        let scaled = acc as f32 * requant;
+                        let q = (round_ties_even(scaled) + yzp_c).clamp(qmin, qmax);
+                        let idx = ((bn * c_out + global_oc) * out_h + oh) * out_w + ow;
+                        od[idx] = q;
                     }
-                    if let Some(b) = bias {
-                        acc += b[oc] as i64;
-                    }
-                    let scaled = acc as f32 * requant;
-                    let q = (round_ties_even(scaled) + yzp).clamp(qmin, qmax);
-                    let idx = ((bn * c_out + oc) * out_h + oh) * out_w + ow;
-                    od[idx] = q;
                 }
             }
         }
@@ -3257,6 +3675,7 @@ pub fn build(op_type: &str, attrs: &[Attribute]) -> Result<alloc::boxed::Box<dyn
         "BatchNormalization" => Box::new(BatchNorm::new(attrs)),
         "Gemm" => Box::new(Gemm::new(attrs)),
         "MatMul" => Box::new(MatMul),
+        "MatMulInteger" => Box::new(MatMulInteger),
         "Softmax" => Box::new(Softmax::new(attrs)),
         "Reshape" => Box::new(Reshape),
         "Transpose" => Box::new(Transpose::new(attrs)),
@@ -3329,9 +3748,15 @@ pub fn build(op_type: &str, attrs: &[Attribute]) -> Result<alloc::boxed::Box<dyn
         "Range" => Box::new(Range),
         "ScatterElements" | "Scatter" => Box::new(ScatterElements::new(attrs)),
         // Quantization (INT8) — CPU-only; the GPU backend falls back.
-        "QuantizeLinear" => Box::new(QuantizeLinear),
-        "DequantizeLinear" => Box::new(DequantizeLinear),
+        "QuantizeLinear" => Box::new(QuantizeLinear::new(attrs)),
+        "DequantizeLinear" => Box::new(DequantizeLinear::new(attrs)),
         "QLinearConv" => Box::new(QLinearConv::new(attrs)?),
+        // Recurrent operators.
+        "RNN" | "LSTM" | "GRU" => crate::ops_recurrent::build(op_type, attrs)?,
+        // Control-flow operators.
+        "If" => crate::ops_control::build_if(attrs)?,
+        "Loop" => crate::ops_control::build_loop(attrs)?,
+        "Scan" => crate::ops_control::build_scan(attrs)?,
 
         _other => return Err(DnnError::Unsupported("unknown operator type")),
     };
@@ -3669,7 +4094,91 @@ mod tests {
             ints: ints.to_vec(),
             floats: Vec::new(),
             tensor: None,
+            graph: None,
         }
+    }
+
+    #[test]
+    fn conv3d_identity_and_sum() {
+        // 1x1x1 identity kernel passes the volume through (times weight).
+        let k = Conv {
+            kernel_shape: vec![1, 1, 1],
+            strides: vec![1, 1, 1],
+            pads: vec![0, 0, 0, 0, 0, 0],
+            dilations: vec![1, 1, 1],
+            group: 1,
+            auto_pad: String::new(),
+            spatial: 3,
+        };
+        let x = Tensor::from_data(
+            DataType::Float,
+            &[1, 1, 2, 2, 2],
+            vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0],
+        )
+        .unwrap();
+        let w = Tensor::from_data(DataType::Float, &[1, 1, 1, 1, 1], vec![2.0]).unwrap();
+        let mut outs = [Tensor::new(DataType::Float, &[1, 1, 2, 2, 2])];
+        k.run(&[&x, &w], &mut outs).unwrap();
+        for (o, i) in outs[0].data().iter().zip(x.data()) {
+            assert_eq!(o, &(2.0 * i));
+        }
+
+        // Shape inference for a rank-5 input.
+        let shapes = k
+            .infer(&[Some(vec![1, 1, 4, 8, 8]), Some(vec![1, 1, 1, 1, 1]), None])
+            .unwrap();
+        assert_eq!(shapes[0], vec![1, 1, 4, 8, 8]);
+    }
+
+    #[test]
+    fn matmul_integer_identity_and_zero_points() {
+        let op = MatMulInteger;
+        let a = Tensor::from_data(DataType::Uint8, &[2, 2], vec![10.0, 20.0, 30.0, 40.0]).unwrap();
+        let b = Tensor::from_data(DataType::Int8, &[2, 2], vec![1.0, 0.0, 0.0, 1.0]).unwrap();
+        let mut azp = Tensor::new(DataType::Uint8, &[]);
+        azp.set_dtype(DataType::Uint8);
+        azp.data_mut()[0] = 10.0;
+        let mut outs = [Tensor::new(DataType::Int32, &[2, 2])];
+        op.run(&[&a, &b, &azp], &mut outs).unwrap();
+        assert_eq!(outs[0].data(), &[0.0, 10.0, 20.0, 30.0]);
+    }
+
+    #[test]
+    fn dequantize_per_axis_scales() {
+        let op = DequantizeLinear { axis: 1 };
+        let x = Tensor::from_data(DataType::Uint8, &[1, 2, 2], vec![1.0, 2.0, 3.0, 4.0]).unwrap();
+        let scale = Tensor::from_data(DataType::Float, &[2], vec![1.0, 2.0]).unwrap();
+        let mut outs = [Tensor::new(DataType::Float, &[1, 2, 2])];
+        op.run(&[&x, &scale], &mut outs).unwrap();
+        assert_eq!(outs[0].data(), &[1.0, 2.0, 6.0, 8.0]);
+    }
+
+    #[test]
+    fn qlinear_conv_grouped_channels() {
+        let k = QLinearConv {
+            kernel_shape: vec![1, 1],
+            strides: vec![1, 1],
+            pads: vec![0, 0, 0, 0],
+            dilations: vec![1, 1],
+            group: 2,
+            y_axis: 1,
+        };
+        // Two independent 1-channel groups: out = [+x0, -x1].
+        let x = Tensor::from_data(DataType::Uint8, &[1, 2, 1, 1], vec![100.0, 60.0]).unwrap();
+        let xs = scalar_tensor(1.0);
+        let mut xzp = Tensor::new(DataType::Uint8, &[]);
+        xzp.set_dtype(DataType::Uint8);
+        let w = Tensor::from_data(DataType::Int8, &[2, 1, 1, 1], vec![1.0, -1.0]).unwrap();
+        let ws = scalar_tensor(1.0);
+        let mut wzp = Tensor::new(DataType::Int8, &[]);
+        wzp.set_dtype(DataType::Int8);
+        let ys = scalar_tensor(1.0);
+        let mut yzp = Tensor::new(DataType::Uint8, &[]);
+        yzp.set_dtype(DataType::Uint8);
+        let mut outs = [Tensor::new(DataType::Uint8, &[1, 2, 1, 1])];
+        k.run(&[&x, &xs, &xzp, &w, &ws, &wzp, &ys, &yzp], &mut outs)
+            .unwrap();
+        assert_eq!(outs[0].data(), &[100.0, 0.0]); // -60 saturates at the uint8 floor
     }
 
     #[test]
@@ -4110,7 +4619,7 @@ mod tests {
 
         zp_t.data_mut()[0] = 128.0;
 
-        let q = QuantizeLinear;
+        let q = QuantizeLinear { axis: 1 };
         let mut outq = [Tensor::new(DataType::Uint8, &[6])];
         q.run(&[&x, &scale, &zp_t], &mut outq).unwrap();
         // Quantized values are exact small integers.
@@ -4119,7 +4628,7 @@ mod tests {
         }
         assert_eq!(outq[0].data()[2], 128.0); // x=0 -> zp
 
-        let dq = DequantizeLinear;
+        let dq = DequantizeLinear { axis: 1 };
         let mut outd = [Tensor::new(DataType::Float, &[6])];
         dq.run(&[&outq[0], &scale, &zp_t], &mut outd).unwrap();
         for (orig, back) in x.data().iter().zip(outd[0].data()) {
@@ -4136,7 +4645,7 @@ mod tests {
         let mut zp_t = Tensor::new(DataType::Uint8, &[1]);
         zp_t.data_mut()[0] = 10.0;
 
-        let q = QuantizeLinear;
+        let q = QuantizeLinear { axis: 1 };
         let mut outq = [Tensor::new(DataType::Uint8, &[3])];
         q.run(&[&x, &scale, &zp_t], &mut outq).unwrap();
         assert_eq!(outq[0].data()[0], 0.0); // saturates low
@@ -4154,6 +4663,7 @@ mod tests {
                 ints: ints.to_vec(),
                 floats: Vec::new(),
                 tensor: None,
+                graph: None,
             }
         }
 

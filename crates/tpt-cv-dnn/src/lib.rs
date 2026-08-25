@@ -49,6 +49,8 @@ pub mod error;
 pub mod graph;
 pub mod onnx;
 pub mod ops;
+pub mod ops_control;
+pub mod ops_recurrent;
 pub mod session;
 pub mod tensor;
 

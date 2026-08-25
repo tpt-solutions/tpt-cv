@@ -28,6 +28,7 @@ fn build_conv() -> Conv {
         ints: vec![K as i64, K as i64],
         floats: vec![],
         tensor: None,
+        graph: None,
     }];
     Conv::new(&attrs).expect("conv attrs")
 }

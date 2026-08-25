@@ -17,6 +17,7 @@ fn attr(name: &str, ints: &[i64]) -> Attribute {
         ints: ints.to_vec(),
         floats: Vec::new(),
         tensor: None,
+        graph: None,
     }
 }
 

@@ -147,6 +147,9 @@ pub struct Attribute {
     pub floats: Vec<f32>,
     /// Nested tensor value, if present.
     pub tensor: Option<TensorProto>,
+    /// Nested graph value (`g`/`graphs` attributes), used by control-flow
+    /// operators (`If`/`Loop`/`Scan`).
+    pub graph: Option<GraphProto>,
 }
 
 impl Attribute {
@@ -159,6 +162,7 @@ impl Attribute {
             ints: Vec::new(),
             floats: Vec::new(),
             tensor: None,
+            graph: None,
         }
     }
 
@@ -252,16 +256,8 @@ fn parse_attribute(mut r: Reader<'_>) -> Result<Attribute> {
             (2, FieldValue::Varint(v)) | (3, FieldValue::Varint(v)) => attr.i = v as i64,
             (2, FieldValue::Fixed32(b)) | (3, FieldValue::Fixed32(b)) => attr.f = f32::from_bits(b),
             (4, FieldValue::Bytes(b)) => attr.s = utf8(b)?.to_string(),
-            // `ints` is `repeated int64` (field 6 / field 8 across ONNX
-            // revisions): either repeated wire-0 varints or a single
-            // length-delimited packed blob.
-            (6, FieldValue::Varint(v)) => attr.ints.push(v as i64),
-            (6, FieldValue::Bytes(b)) => {
-                let mut sub = Reader::new(b);
-                while !sub.eof() {
-                    attr.ints.push(sub.read_varint()? as i64);
-                }
-            }
+            // `ints` is `repeated int64` (field 8): either repeated wire-0
+            // varints or a single length-delimited packed blob.
             (8, FieldValue::Varint(v)) => attr.ints.push(v as i64),
             (8, FieldValue::Bytes(b)) => {
                 let mut sub = Reader::new(b);
@@ -280,6 +276,14 @@ fn parse_attribute(mut r: Reader<'_>) -> Result<Attribute> {
             }
             (5, FieldValue::Bytes(b)) => {
                 attr.tensor = Some(parse_tensor_proto(Reader::new(b))?);
+            }
+            // `g` (field 6, message) / `graphs` (field 11, repeated message):
+            // nested sub-graphs for control-flow operators.
+            (6, FieldValue::Bytes(b)) => {
+                attr.graph = Some(parse_graph(Reader::new(b))?);
+            }
+            (11, FieldValue::Bytes(b)) => {
+                attr.graph = Some(parse_graph(Reader::new(b))?);
             }
             _ => {}
         }
