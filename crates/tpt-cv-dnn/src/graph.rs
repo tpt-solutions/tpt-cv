@@ -132,6 +132,10 @@ impl Graph {
     }
 
     /// Compute the output shapes of `node` given its concrete input tensors.
+    ///
+    /// Callers must have checked the operator's arity
+    /// ([`ops::min_inputs`]) first; the dynamic-shape branches below rely on
+    /// their mandatory inputs being present.
     fn node_shapes(node: &GraphNode, inputs: &[&Tensor]) -> Result<Vec<Vec<usize>>> {
         let shapes: Vec<Option<Vec<usize>>> =
             inputs.iter().map(|t| Some(t.shape().to_vec())).collect();
@@ -157,51 +161,22 @@ impl Graph {
                     .map(|&d| if d < 0 { 0 } else { d as usize })
                     .collect();
                 if neg == 1 {
-                    out[raw.iter().position(|&d| d < 0).unwrap()] = total / known;
+                    let slot = raw
+                        .iter()
+                        .position(|&d| d < 0)
+                        .ok_or(DnnError::ShapeMismatch("Reshape: missing -1 dim"))?;
+                    out[slot] = total / known;
                 }
                 validate_shape(&out)?;
                 Ok(vec![out])
             }
             "Slice" => {
-                let starts = inputs[1].data();
-                let ends = inputs[2].data();
-                let axes: Vec<usize> = if inputs.len() > 3 && inputs[3].numel() > 0 {
-                    inputs[3].data().iter().map(|v| *v as usize).collect()
-                } else {
-                    (0..inputs[0].rank()).collect()
-                };
-                let steps = if inputs.len() > 4 && inputs[4].numel() > 0 {
-                    inputs[4].data().iter().map(|v| *v as isize).collect()
-                } else {
-                    alloc::vec![1isize; axes.len()]
-                };
-                let rank = inputs[0].rank();
-                let mut ranges: Vec<(usize, usize, isize)> =
-                    (0..rank).map(|_| (0, inputs[0].shape()[0], 1)).collect();
-                let _ = &mut ranges;
-                let mut out_shape = Vec::with_capacity(rank);
-                for d in 0..rank {
-                    let pos = axes.iter().position(|&a| a == d);
-                    match pos {
-                        Some(p) => {
-                            let st = steps[p];
-                            if st == 0 {
-                                return Err(DnnError::ValueError("Slice step must be non-zero"));
-                            }
-                            let dim = inputs[0].shape()[d] as isize;
-                            let s = starts[p] as isize;
-                            let e = ends[p] as isize;
-                            let lo = if s < 0 { dim + s } else { s }.clamp(0, dim);
-                            let hi = if e < 0 { dim + e } else { e }.clamp(0, dim);
-                            let span = hi - lo;
-                            let len = (span.abs() + st.abs() - 1) / st.abs();
-                            out_shape.push(len.max(0) as usize);
-                        }
-                        None => out_shape.push(inputs[0].shape()[d]),
-                    }
-                }
-                validate_shape(&out_shape)?;
-                Ok(vec![out_shape])
+                // Shared with the kernel so the preallocated output shape and
+                // the indices the kernel walks can never disagree.
+                let ranges = ops::resolve_slice(inputs)?;
+                let out = ops::slice_out_shape(&ranges);
+                validate_shape(&out)?;
+                Ok(vec![out])
             }
             "Resize" => {
                 if inputs.len() > 3 && inputs[3].numel() > 0 {
@@ -252,19 +227,12 @@ impl Graph {
                     .iter()
                     .map(|&v| v.max(0.0) as usize)
                     .collect();
-                let src = inputs[0].shape();
-                let off = target.len().saturating_sub(src.len());
-                for (i, &d) in src.iter().enumerate() {
-                    if off + i < target.len()
-                        && target[off + i] != 1
-                        && d != 1
-                        && target[off + i] != d
-                    {
-                        return Err(DnnError::ShapeMismatch("Expand: shape mismatch"));
-                    }
-                }
-                validate_shape(&target)?;
-                Ok(vec![target])
+                // ONNX `Expand` follows multidirectional broadcasting: the
+                // output rank is `max(input rank, target rank)`, so a target
+                // shorter than the input keeps the input's leading dims.
+                let out = ops::broadcast_shapes(inputs[0].shape(), &target)?;
+                validate_shape(&out)?;
+                Ok(vec![out])
             }
             "ConstantOfShape" => {
                 let out: Vec<usize> = inputs[0]
@@ -279,9 +247,9 @@ impl Graph {
                 if inputs.len() < 3 {
                     return Err(DnnError::Graph("Range needs start/limit/delta"));
                 }
-                let start = inputs[0].data()[0];
-                let limit = inputs[1].data()[0];
-                let delta = inputs[2].data()[0];
+                let start = ops::scalar_operand(inputs[0], "Range: empty start")?;
+                let limit = ops::scalar_operand(inputs[1], "Range: empty limit")?;
+                let delta = ops::scalar_operand(inputs[2], "Range: empty delta")?;
                 if delta == 0.0 {
                     return Err(DnnError::ValueError("Range: delta must be non-zero"));
                 }
@@ -329,6 +297,12 @@ impl Graph {
                     Some(t) => ins.push(t),
                     None => return Err(DnnError::Graph("missing input value")),
                 }
+            }
+            // Kernels index their mandatory inputs positionally, so reject a
+            // malformed model that supplies too few of them before any kernel
+            // (or shape inference) can index out of bounds.
+            if ins.len() < ops::min_inputs(node.op.op_type()) {
+                return Err(DnnError::Graph("operator is missing required inputs"));
             }
             // Control-flow operators allocate their own outputs (their shapes
             // depend on sub-graph execution), so shape inference is skipped.
@@ -457,5 +431,89 @@ mod tests {
             .execute_cpu(&[("x".to_string(), x), ("w".to_string(), w)])
             .unwrap();
         assert_eq!(outs[0].data(), &[101.0, 201.0]);
+    }
+
+    #[test]
+    fn operator_with_too_few_inputs_is_an_error() {
+        // A malformed model can declare any arity; kernels index their
+        // mandatory inputs positionally, so the executor must reject this
+        // (regression: `Slice` with no operands panicked in shape inference).
+        for (op, inputs) in [
+            ("Slice", vec!["x".to_string()]),
+            ("Add", Vec::new()),
+            ("BatchNormalization", vec!["x".to_string()]),
+        ] {
+            let g = Graph {
+                nodes: vec![GraphNode {
+                    op: ops::build(op, &[]).unwrap(),
+                    inputs,
+                    outputs: vec!["y".to_string()],
+                }],
+                inputs: vec!["x".to_string()],
+                outputs: vec!["y".to_string()],
+                initializers: BTreeMap::new(),
+            };
+            let x = Tensor::from_data(DataType::Float, &[2], vec![1.0, 2.0]).unwrap();
+            let err = g.execute_cpu(&[("x".to_string(), x)]);
+            assert!(
+                matches!(err, Err(DnnError::Graph(_))),
+                "{op} with too few inputs must error, got {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn slice_node_shape_inference_matches_the_kernel() {
+        // The executor preallocates from `node_shapes` while the kernel
+        // resolves its own ranges; both must agree for every step direction.
+        let x = Tensor::from_data(
+            DataType::Float,
+            &[2, 4],
+            vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0],
+        )
+        .unwrap();
+        let idx = |v: f32| Tensor::from_data(DataType::Int64, &[1], vec![v]).unwrap();
+        for (starts, ends, steps, want_shape, want) in [
+            (
+                1.0,
+                4.0,
+                1.0,
+                vec![2, 3],
+                vec![1.0, 2.0, 3.0, 5.0, 6.0, 7.0],
+            ),
+            (0.0, 4.0, 2.0, vec![2, 2], vec![0.0, 2.0, 4.0, 6.0]),
+            (
+                3.0,
+                0.0,
+                -1.0,
+                vec![2, 3],
+                vec![3.0, 2.0, 1.0, 7.0, 6.0, 5.0],
+            ),
+        ] {
+            let mut initializers = BTreeMap::new();
+            initializers.insert("starts".to_string(), idx(starts));
+            initializers.insert("ends".to_string(), idx(ends));
+            initializers.insert("axes".to_string(), idx(1.0));
+            initializers.insert("steps".to_string(), idx(steps));
+            let g = Graph {
+                nodes: vec![GraphNode {
+                    op: ops::build("Slice", &[]).unwrap(),
+                    inputs: vec![
+                        "x".to_string(),
+                        "starts".to_string(),
+                        "ends".to_string(),
+                        "axes".to_string(),
+                        "steps".to_string(),
+                    ],
+                    outputs: vec!["y".to_string()],
+                }],
+                inputs: vec!["x".to_string()],
+                outputs: vec!["y".to_string()],
+                initializers,
+            };
+            let outs = g.execute_cpu(&[("x".to_string(), x.clone())]).unwrap();
+            assert_eq!(outs[0].shape(), want_shape.as_slice());
+            assert_eq!(outs[0].data(), want.as_slice());
+        }
     }
 }

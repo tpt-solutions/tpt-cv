@@ -358,7 +358,16 @@ impl Operator for Conv {
     fn infer(&self, inputs: &[Option<Vec<usize>>]) -> Result<Vec<Vec<usize>>> {
         let x = inputs[0].clone().ok_or(DnnError::Infer("Conv X"))?;
         let w = inputs[1].clone().ok_or(DnnError::Infer("Conv W"))?;
-        let c_out = w[0];
+        let c_out = *w
+            .first()
+            .ok_or(DnnError::ShapeMismatch("Conv W must have a rank"))?;
+        // The spatial rank comes from `kernel_shape`; the data rank must match
+        // it (N, C, then one dim per spatial axis).
+        if x.len() != self.spatial + 2 {
+            return Err(DnnError::ShapeMismatch(
+                "Conv X rank must be kernel rank + 2",
+            ));
+        }
         if x.len() == 5 {
             // 3-D NCDHW convolution.
             let (n, _c_in, din, hin, win) = (x[0], x[1], x[2], x[3], x[4]);
@@ -928,6 +937,9 @@ impl Operator for Pool {
     }
     fn infer(&self, inputs: &[Option<Vec<usize>>]) -> Result<Vec<Vec<usize>>> {
         let x = inputs[0].clone().ok_or(DnnError::Infer("Pool X"))?;
+        if x.len() != 4 {
+            return Err(DnnError::ShapeMismatch("Pool X must be NCHW rank 4"));
+        }
         let (n, c, h, w) = (x[0], x[1], x[2], x[3]);
         let k_h = self.kernel_shape[0];
         let k_w = self.kernel_shape[1];
@@ -1075,10 +1087,29 @@ impl Operator for BatchNorm {
         let b = inputs[2].data();
         let mean = inputs[3].data();
         let var = inputs[4].data();
+        if x.rank() < 2 {
+            return Err(DnnError::ShapeMismatch(
+                "BatchNormalization needs a channel axis",
+            ));
+        }
         let c = x.shape()[1];
+        // Every per-channel parameter is indexed by channel below.
+        if scale.len() < c || b.len() < c || mean.len() < c || var.len() < c {
+            return Err(DnnError::ShapeMismatch(
+                "BatchNormalization: scale/B/mean/var shorter than channels",
+            ));
+        }
         let inner: usize = x.shape()[2..].iter().product();
+        if inner == 0 || c == 0 {
+            return Ok(());
+        }
         let xd = x.data();
         let od = outputs[0].data_mut();
+        if od.len() < xd.len() {
+            return Err(DnnError::ShapeMismatch(
+                "BatchNormalization: output smaller than input",
+            ));
+        }
         for i in 0..x.numel() {
             let ch = (i / inner) % c;
             let s = scale[ch];
@@ -1120,6 +1151,9 @@ impl Operator for Gemm {
     fn infer(&self, inputs: &[Option<Vec<usize>>]) -> Result<Vec<Vec<usize>>> {
         let a = inputs[0].clone().ok_or(DnnError::Infer("Gemm A"))?;
         let b = inputs[1].clone().ok_or(DnnError::Infer("Gemm B"))?;
+        if a.len() != 2 || b.len() != 2 {
+            return Err(DnnError::ShapeMismatch("Gemm operands must be rank 2"));
+        }
         let (m, ka) = if self.trans_a {
             (a[1], a[0])
         } else {
@@ -1373,6 +1407,11 @@ impl Operator for MatMulInteger {
         // leading dims (same semantics as the float `MatMul`).
         let a = inputs[0];
         let b = inputs[1];
+        if a.rank() == 0 || b.rank() == 0 {
+            return Err(DnnError::ShapeMismatch(
+                "MatMulInteger operands must have a rank",
+            ));
+        }
         let a_1d = a.rank() == 1;
         let b_1d = b.rank() == 1;
         let a_log: Vec<usize> = if a_1d {
@@ -1434,20 +1473,35 @@ impl Operator for MatMulInteger {
                     len if len == m => azp[i],
                     _ => return Err(DnnError::ShapeMismatch("MatMulInteger a_zero_point")),
                 };
+                // Quantized operands are integral; saturate the cast so a
+                // malformed model cannot overflow the accumulator.
+                let azp_i = azp_i as i64;
                 for j in 0..nn {
                     let mut acc = 0i64;
                     for k in 0..ka {
-                        let av = ad[a_off + i * ka + k] as i64;
-                        let bv = bd[b_off + k * nn + j] as i64;
+                        let av = *ad
+                            .get(a_off + i * ka + k)
+                            .ok_or(DnnError::ShapeMismatch("MatMulInteger A/shape mismatch"))?
+                            as i64;
+                        let bv = *bd
+                            .get(b_off + k * nn + j)
+                            .ok_or(DnnError::ShapeMismatch("MatMulInteger B/shape mismatch"))?
+                            as i64;
                         let bzp_v = match bzp.len() {
                             0 => 0i64,
                             1 => bzp[0] as i64,
                             len if len == nn => bzp[j] as i64,
                             _ => return Err(DnnError::ShapeMismatch("MatMulInteger b_zero_point")),
                         };
-                        acc += (av - azp_i as i64) * (bv - bzp_v);
+                        acc = acc.saturating_add(
+                            av.saturating_sub(azp_i)
+                                .saturating_mul(bv.saturating_sub(bzp_v)),
+                        );
                     }
-                    od[bi * m * nn + i * nn + j] = acc as f32;
+                    let slot = od
+                        .get_mut(bi * m * nn + i * nn + j)
+                        .ok_or(DnnError::ShapeMismatch("MatMulInteger output too small"))?;
+                    *slot = acc as f32;
                 }
             }
         }
@@ -1486,6 +1540,9 @@ impl Operator for Softmax {
     fn run(&self, inputs: &[&Tensor], outputs: &mut [Tensor]) -> Result<()> {
         let x = inputs[0];
         let rank = x.rank();
+        if rank == 0 {
+            return Err(DnnError::ShapeMismatch("Softmax input must have a rank"));
+        }
         let axis = if self.axis < 0 {
             (rank as isize + self.axis) as usize
         } else {
@@ -1567,6 +1624,11 @@ impl Operator for Transpose {
         } else {
             self.perm.clone()
         };
+        if perm.iter().any(|&p| p >= s.len()) {
+            return Err(DnnError::ShapeMismatch(
+                "Transpose perm index out of range for input rank",
+            ));
+        }
         Ok(vec![perm.iter().map(|&p| s[p]).collect()])
     }
     fn run(&self, inputs: &[&Tensor], outputs: &mut [Tensor]) -> Result<()> {
@@ -1591,6 +1653,19 @@ impl Concat {
             axis: attr_int(attrs, "axis", 1) as isize,
         }
     }
+
+    /// Resolve the (possibly negative) `axis` attribute against `rank`.
+    fn axis(&self, rank: usize) -> Result<usize> {
+        let axis = if self.axis < 0 {
+            self.axis + rank as isize
+        } else {
+            self.axis
+        };
+        if axis < 0 || axis as usize >= rank {
+            return Err(DnnError::ShapeMismatch("Concat: axis out of range"));
+        }
+        Ok(axis as usize)
+    }
 }
 impl Operator for Concat {
     fn op_type(&self) -> &'static str {
@@ -1599,52 +1674,214 @@ impl Operator for Concat {
     fn infer(&self, inputs: &[Option<Vec<usize>>]) -> Result<Vec<Vec<usize>>> {
         let mut out = inputs[0].clone().ok_or(DnnError::Infer("Concat input 0"))?;
         let rank = out.len();
-        let axis = if self.axis < 0 {
-            (rank as isize + self.axis) as usize
-        } else {
-            self.axis as usize
-        };
+        let axis = self.axis(rank)?;
         for inp in &inputs[1..] {
             let s = inp.clone().ok_or(DnnError::Infer("Concat input"))?;
-            out[axis] += s[axis];
+            if s.len() != rank {
+                return Err(DnnError::ShapeMismatch("Concat: inputs differ in rank"));
+            }
+            for (d, (&want, &got)) in out.iter().zip(s.iter()).enumerate() {
+                if d != axis && want != got {
+                    return Err(DnnError::ShapeMismatch(
+                        "Concat: non-axis dimensions differ",
+                    ));
+                }
+            }
+            out[axis] = out[axis]
+                .checked_add(s[axis])
+                .ok_or(DnnError::ShapeMismatch("Concat: axis size overflow"))?;
         }
+        validate_shape(&out)?;
         Ok(vec![out])
     }
     fn run(&self, inputs: &[&Tensor], outputs: &mut [Tensor]) -> Result<()> {
         let rank = inputs[0].rank();
-        let axis = if self.axis < 0 {
-            (rank as isize + self.axis) as usize
-        } else {
-            self.axis as usize
-        };
+        let axis = self.axis(rank)?;
         let mut offsets = Vec::with_capacity(inputs.len());
         let mut off = 0usize;
         for t in inputs {
+            if t.rank() != rank {
+                return Err(DnnError::ShapeMismatch("Concat: inputs differ in rank"));
+            }
             offsets.push(off);
             off += t.shape()[axis];
+        }
+        if outputs[0].rank() != rank {
+            return Err(DnnError::ShapeMismatch("Concat: output rank mismatch"));
         }
         let out_axis = outputs[0].shape()[axis];
         let od = outputs[0].data_mut();
         for (ti, t) in inputs.iter().enumerate() {
             let td = t.data();
             let axis_size = t.shape()[axis];
+            // Nothing to copy from an empty input (and the strides below would
+            // divide by zero).
+            if axis_size == 0 || td.is_empty() {
+                continue;
+            }
             // Iterate all elements, remapping axis index.
             let outer_stride: usize = t.shape()[axis..].iter().product();
+            if outer_stride == 0 {
+                continue;
+            }
             let inner = outer_stride / axis_size;
             let dst_axis_base = offsets[ti];
             for (flat, &val) in td.iter().enumerate() {
                 let outer_linear = flat / outer_stride;
                 let within = flat % outer_stride;
-                let local_axis = within / inner;
-                let inner_idx = within % inner;
+                let local_axis = within / inner.max(1);
+                let inner_idx = within % inner.max(1);
                 let dst_flat = outer_linear * (out_axis * inner)
                     + (dst_axis_base + local_axis) * inner
                     + inner_idx;
-                od[dst_flat] = val;
+                let slot = od
+                    .get_mut(dst_flat)
+                    .ok_or(DnnError::ShapeMismatch("Concat: output too small"))?;
+                *slot = val;
             }
         }
         Ok(())
     }
+}
+
+/// One axis of a resolved `Slice`: take `len` elements from the source axis
+/// starting at `start`, advancing by the (non-zero, possibly negative) `step`.
+///
+/// Every index produced by a `SliceRange` (`start + step * i` for
+/// `i in 0..len`) is guaranteed to be inside the source dimension, so the
+/// executor cannot index out of bounds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SliceRange {
+    /// First source index along this axis.
+    pub start: i64,
+    /// Signed stride between consecutive source indices (never zero).
+    pub step: i64,
+    /// Number of elements taken along this axis (the output dimension).
+    pub len: usize,
+}
+
+/// Cap applied to raw `starts`/`ends`/`steps`/`axes` operands so that all
+/// subsequent `i64` index arithmetic is overflow-free. Tensor dimensions are
+/// bounded by [`crate::tensor::MAX_TENSOR_ELEMENTS`] (`2^28`), so any operand
+/// beyond this cap is already saturating in effect.
+const SLICE_OPERAND_CAP: i64 = 1 << 40;
+
+/// Read a `Slice` index operand, clamped into the overflow-free range.
+///
+/// The tensor storage is `f32`, and `f32 as i64` saturates (and maps `NaN` to
+/// `0`) in Rust, so a malformed model cannot produce an out-of-range cast.
+#[inline]
+fn slice_operand(v: f32) -> i64 {
+    (v as i64).clamp(-SLICE_OPERAND_CAP, SLICE_OPERAND_CAP)
+}
+
+/// Resolve the ONNX `Slice` inputs (`data`, `starts`, `ends`, optional `axes`
+/// and `steps`) into one [`SliceRange`] per input axis.
+///
+/// Axes not named by `axes` keep their full extent. All operands come from
+/// untrusted model data, so every length, axis, and step is validated here;
+/// shape inference ([`crate::graph::Graph`]) and the kernel share this
+/// function so the preallocated output shape can never disagree with the
+/// indices the kernel walks.
+pub(crate) fn resolve_slice(inputs: &[&Tensor]) -> Result<Vec<SliceRange>> {
+    if inputs.len() < 3 {
+        return Err(DnnError::Graph("Slice needs data/starts/ends inputs"));
+    }
+    let x = inputs[0];
+    let rank = x.rank();
+    let starts = inputs[1].data();
+    let ends = inputs[2].data();
+    if starts.len() != ends.len() {
+        return Err(DnnError::ShapeMismatch("Slice: starts/ends length differ"));
+    }
+    if starts.len() > rank {
+        return Err(DnnError::ShapeMismatch("Slice: more starts than axes"));
+    }
+    // `axes`/`steps` are optional; an empty tensor means "not supplied".
+    let axes = inputs.get(3).filter(|t| t.numel() > 0).map(|t| t.data());
+    let steps = inputs.get(4).filter(|t| t.numel() > 0).map(|t| t.data());
+    if axes.is_some_and(|a| a.len() != starts.len()) {
+        return Err(DnnError::ShapeMismatch("Slice: axes/starts length differ"));
+    }
+    if steps.is_some_and(|s| s.len() != starts.len()) {
+        return Err(DnnError::ShapeMismatch("Slice: steps/starts length differ"));
+    }
+
+    // Default: every axis fully retained.
+    let mut ranges: Vec<SliceRange> = x
+        .shape()
+        .iter()
+        .map(|&d| SliceRange {
+            start: 0,
+            step: 1,
+            len: d,
+        })
+        .collect();
+    let mut seen = vec![false; rank];
+    for i in 0..starts.len() {
+        // `axes` defaults to the leading axes, and negative axes count from
+        // the end (ONNX Slice-10 and later).
+        let raw_axis = axes.map_or(i as i64, |a| slice_operand(a[i]));
+        let axis = if raw_axis < 0 {
+            raw_axis + rank as i64
+        } else {
+            raw_axis
+        };
+        if axis < 0 || axis >= rank as i64 {
+            return Err(DnnError::ValueError("Slice: axis out of range"));
+        }
+        let axis = axis as usize;
+        if seen[axis] {
+            return Err(DnnError::ValueError("Slice: duplicate axis"));
+        }
+        seen[axis] = true;
+
+        let step = steps.map_or(1, |s| slice_operand(s[i]));
+        if step == 0 {
+            return Err(DnnError::ValueError("Slice step must be non-zero"));
+        }
+        let dim = x.shape()[axis] as i64;
+        if dim == 0 {
+            ranges[axis] = SliceRange {
+                start: 0,
+                step,
+                len: 0,
+            };
+            continue;
+        }
+        let raw_start = slice_operand(starts[i]);
+        let raw_end = slice_operand(ends[i]);
+        let start = if raw_start < 0 {
+            raw_start + dim
+        } else {
+            raw_start
+        };
+        let end = if raw_end < 0 { raw_end + dim } else { raw_end };
+        // Forward slices clamp into `[0, dim]`; reverse slices walk down to
+        // (but not past) `end`, so they clamp into `[0, dim - 1]` with `-1`
+        // meaning "run off the front".
+        let (start, len) = if step > 0 {
+            let start = start.clamp(0, dim);
+            let end = end.clamp(0, dim);
+            (start, ((end - start).max(0) + step - 1) / step)
+        } else {
+            let start = start.clamp(0, dim - 1);
+            let end = end.clamp(-1, dim - 1);
+            let back = -step;
+            (start, ((start - end).max(0) + back - 1) / back)
+        };
+        ranges[axis] = SliceRange {
+            start,
+            step,
+            len: len as usize,
+        };
+    }
+    Ok(ranges)
+}
+
+/// The output shape implied by resolved [`SliceRange`]s.
+pub(crate) fn slice_out_shape(ranges: &[SliceRange]) -> Vec<usize> {
+    ranges.iter().map(|r| r.len).collect()
 }
 
 /// Slice: extract a sub-tensor using starts/ends/axes/steps inputs.
@@ -1657,82 +1894,52 @@ impl Operator for Slice {
         Err(DnnError::Infer("Slice needs runtime starts/ends"))
     }
     fn run(&self, inputs: &[&Tensor], outputs: &mut [Tensor]) -> Result<()> {
+        if outputs.is_empty() {
+            return Err(DnnError::Graph("Slice needs an output"));
+        }
+        let ranges = resolve_slice(inputs)?;
         let x = inputs[0];
-        let starts = inputs[1].data();
-        let ends = inputs[2].data();
-        let axes: Vec<usize> = if inputs.len() > 3 && inputs[3].numel() > 0 {
-            inputs[3].data().iter().map(|v| *v as usize).collect()
-        } else {
-            (0..x.rank()).collect()
-        };
-        let steps = if inputs.len() > 4 && inputs[4].numel() > 0 {
-            inputs[4].data().iter().map(|v| *v as isize).collect()
-        } else {
-            vec![1isize; axes.len()]
-        };
-        let rank = x.rank();
-        let mut ranges: Vec<(usize, usize, isize)> = (0..rank).map(|_| (0, 1, 1)).collect();
-        for (i, &ax) in axes.iter().enumerate() {
-            let s = starts[i] as isize;
-            let e = ends[i] as isize;
-            let st = steps[i];
-            let dim = x.shape()[ax] as isize;
-            let lo = if s < 0 { dim + s } else { s }.clamp(0, dim);
-            let hi = if e < 0 { dim + e } else { e }.clamp(0, dim);
-            ranges[ax] = (lo as usize, hi as usize, if st == 0 { 1 } else { st });
-        }
-        // Build output shape.
-        let mut out_shape = Vec::with_capacity(rank);
-        for &(lo, hi, st) in ranges.iter() {
-            let span = hi as isize - lo as isize;
-            let len = (span.abs() + st.abs() - 1) / st.abs();
-            out_shape.push(len.max(0) as usize);
-        }
+        let out_shape = slice_out_shape(&ranges);
         validate_shape(&out_shape)?;
-        let out = Tensor::new(x.dtype(), &out_shape);
-        // Iterate output, map back.
-        let od = out.data();
-        let _ = od;
-        let mut result = out;
-        // Fill.
-        let mut idx = vec![0usize; rank];
-        fill_slice(x, &ranges, &mut idx, 0, &mut result);
+        let mut result = Tensor::new(x.dtype(), &out_shape);
+        fill_slice(x, &ranges, &mut result)?;
         outputs[0] = result;
         Ok(())
     }
 }
 
-fn fill_slice(
-    x: &Tensor,
-    ranges: &[(usize, usize, isize)],
-    idx: &mut [usize],
-    dim: usize,
-    out: &mut Tensor,
-) {
-    if dim == x.rank() {
-        // Compute source and dest flat indices.
-        let mut s_flat = 0usize;
-        let mut d_flat = 0usize;
-        for (d, slot) in idx.iter().enumerate() {
-            s_flat += slot * x.strides()[d];
-            d_flat += slot * out.strides()[d];
+/// Copy the selected elements of `x` into `out`, walking the output in
+/// row-major order so each output element is written exactly once.
+fn fill_slice(x: &Tensor, ranges: &[SliceRange], out: &mut Tensor) -> Result<()> {
+    let rank = ranges.len();
+    let total = out.numel();
+    let src_shape = x.shape().to_vec();
+    let src_strides = x.strides().to_vec();
+    let mut coord = vec![0usize; rank];
+    let src_data = x.data();
+    for slot in out.data_mut().iter_mut().take(total) {
+        let mut src = 0usize;
+        for (d, r) in ranges.iter().enumerate() {
+            let idx = r.start + r.step * coord[d] as i64;
+            if idx < 0 || idx as usize >= src_shape[d] {
+                return Err(DnnError::ValueError("Slice: index out of range"));
+            }
+            src += idx as usize * src_strides[d];
         }
-        out.data_mut()[d_flat] = x.data()[s_flat];
-        return;
+        // `resolve_slice` keeps every index in range, so this is defensive.
+        *slot = *src_data
+            .get(src)
+            .ok_or(DnnError::ShapeMismatch("Slice: source index out of range"))?;
+        // Row-major increment of the output coordinate.
+        for d in (0..rank).rev() {
+            coord[d] += 1;
+            if coord[d] < ranges[d].len {
+                break;
+            }
+            coord[d] = 0;
+        }
     }
-    let (lo, _hi, st) = ranges[dim];
-    let (lo2, hi2, _st2) = ranges[dim];
-    let mut cur = lo2 as isize;
-    while if st > 0 {
-        cur < hi2 as isize
-    } else {
-        cur > hi2 as isize
-    } {
-        idx[dim] = lo + (cur - lo2 as isize).unsigned_abs();
-        fill_slice(x, ranges, idx, dim + 1, out);
-        cur += st;
-    }
-    let _ = (lo, _hi);
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -1779,6 +1986,11 @@ impl Operator for Resize {
         let x = inputs[0];
         let out_shape = outputs[0].shape().to_vec();
         let rank = x.rank();
+        if out_shape.len() != rank {
+            return Err(DnnError::ShapeMismatch(
+                "Resize output rank does not match input rank",
+            ));
+        }
         let out_numel = outputs[0].numel();
         let od = outputs[0].data_mut();
         let xd = x.data();
@@ -1899,27 +2111,53 @@ impl Operator for NonMaxSuppression {
             .map(|t| t.data().first().copied().unwrap_or(f32::NEG_INFINITY))
             .unwrap_or(f32::NEG_INFINITY);
 
-        let (batches, num_boxes) = if boxes.rank() == 3 {
-            (boxes.shape()[0], boxes.shape()[1])
-        } else {
-            (1, boxes.shape()[0])
+        let (batches, num_boxes) = match boxes.rank() {
+            // [batch, num_boxes, 4]
+            3 => (boxes.shape()[0], boxes.shape()[1]),
+            // [num_boxes, 4]
+            2 => (1, boxes.shape()[0]),
+            _ => {
+                return Err(DnnError::ShapeMismatch(
+                    "NonMaxSuppression boxes must be rank 2 or 3",
+                ))
+            }
         };
+        if boxes.shape()[boxes.rank() - 1] != 4 {
+            return Err(DnnError::ShapeMismatch(
+                "NonMaxSuppression boxes must end in 4 coordinates",
+            ));
+        }
         let num_classes = if scores.rank() == 3 {
             scores.shape()[1]
         } else {
             1
         };
+        // Scores are indexed as [batch, class, box]; a malformed model can
+        // declare a shape that does not cover that, so check it once here.
+        let needed = batches
+            .checked_mul(num_classes)
+            .and_then(|v| v.checked_mul(num_boxes))
+            .ok_or(DnnError::ShapeMismatch("NonMaxSuppression scores overflow"))?;
+        if scores.numel() < needed {
+            return Err(DnnError::ShapeMismatch(
+                "NonMaxSuppression scores smaller than boxes/classes",
+            ));
+        }
 
         let mut selected: Vec<[usize; 3]> = Vec::new();
         for b in 0..batches {
             for c in 0..num_classes {
                 let mut cand: Vec<(usize, f32)> = Vec::new();
                 for box_i in 0..num_boxes {
-                    let sc = if scores.rank() == 3 {
-                        scores.data()[(b * num_classes + c) * num_boxes + box_i]
+                    let flat = if scores.rank() == 3 {
+                        (b * num_classes + c) * num_boxes + box_i
                     } else {
-                        scores.data()[box_i]
+                        box_i
                     };
+                    let sc = *scores
+                        .data()
+                        .get(flat)
+                        .ok_or(DnnError::ShapeMismatch("NonMaxSuppression score index"))?;
                     if sc > score_thr {
                         cand.push((box_i, sc));
                     }
@@ -1967,8 +2205,12 @@ fn iou(boxes: &Tensor, b: usize, i: usize, j: usize) -> f32 {
     let bi = base + i;
     let bj = base + j;
     let bx = boxes.data();
-    let (xi0, yi0, xi1, yi1) = (bx[bi * 4], bx[bi * 4 + 1], bx[bi * 4 + 2], bx[bi * 4 + 3]);
-    let (xj0, yj0, xj1, yj1) = (bx[bj * 4], bx[bj * 4 + 1], bx[bj * 4 + 2], bx[bj * 4 + 3]);
+    // Defensive: `NonMaxSuppression::run` validates the box layout, so a
+    // missing coordinate can only come from a malformed tensor. Treat it as an
+    // empty box rather than panicking.
+    let coord = |b: usize, k: usize| bx.get(b * 4 + k).copied().unwrap_or(0.0);
+    let (xi0, yi0, xi1, yi1) = (coord(bi, 0), coord(bi, 1), coord(bi, 2), coord(bi, 3));
+    let (xj0, yj0, xj1, yj1) = (coord(bj, 0), coord(bj, 1), coord(bj, 2), coord(bj, 3));
     let inter_x0 = xi0.max(xj0);
     let inter_y0 = yi0.max(yj0);
     let inter_x1 = xi1.min(xj1);
@@ -1991,7 +2233,7 @@ fn iou(boxes: &Tensor, b: usize, i: usize, j: usize) -> f32 {
 // ---------------------------------------------------------------------------
 
 /// Broadcast two shapes following ONNX multidirectional broadcasting rules.
-fn broadcast_shapes(a: &[usize], b: &[usize]) -> Result<Vec<usize>> {
+pub(crate) fn broadcast_shapes(a: &[usize], b: &[usize]) -> Result<Vec<usize>> {
     let rank = a.len().max(b.len());
     let mut out = alloc::vec![0usize; rank];
     for (i, slot) in out.iter_mut().enumerate() {
@@ -2019,8 +2261,15 @@ fn broadcast_shapes(a: &[usize], b: &[usize]) -> Result<Vec<usize>> {
 
 /// Strides for walking `shape` as if laid out inside `out_shape` (right
 /// aligned); broadcast (size-1 vs >1) dimensions get stride 0.
+///
+/// A `shape` with a higher rank than `out_shape` cannot be broadcast into it;
+/// the extra leading dimensions are dropped rather than indexing out of
+/// bounds (callers validate compatibility via [`broadcast_shapes`] first).
 fn broadcast_strides(shape: &[usize], out_shape: &[usize]) -> Vec<usize> {
     let mut s = alloc::vec![0usize; out_shape.len()];
+    // Right-align `shape` inside `out_shape`.
+    let skip = shape.len().saturating_sub(out_shape.len());
+    let shape = &shape[skip..];
     let off = out_shape.len() - shape.len();
     let mut own = alloc::vec![0usize; shape.len()];
     let mut acc = 1usize;
@@ -2337,8 +2586,7 @@ impl Operator for Reduce {
             .map(|t| t.data().to_vec());
         let axes = self.resolve_axes(x.rank(), axes_vec.as_deref());
         if axes.is_empty() && self.noop_with_empty_axes {
-            outputs[0].data_mut().copy_from_slice(x.data());
-            return Ok(());
+            return copy_passthrough(x, &mut outputs[0]);
         }
         let in_shape = x.shape().to_vec();
         let out_numel = outputs[0].numel();
@@ -2821,10 +3069,10 @@ fn qlinear_conv_run(k: &QLinearConv, inputs: &[&Tensor], outputs: &mut [Tensor])
     }
     let x = inputs[0];
     let w = inputs[3];
-    let xs = inputs[1].data()[0];
-    let xzp = inputs[2].data()[0];
-    let ws = inputs[4].data()[0];
-    let wzp = inputs[5].data()[0];
+    let xs = scalar_operand(inputs[1], "QLinearConv: empty x_scale")?;
+    let xzp = scalar_operand(inputs[2], "QLinearConv: empty x_zero_point")?;
+    let ws = scalar_operand(inputs[4], "QLinearConv: empty w_scale")?;
+    let wzp = scalar_operand(inputs[5], "QLinearConv: empty w_zero_point")?;
     const Y_SCALE_IDX: usize = 6;
     const Y_ZP_IDX: usize = 7;
     let y_scales = inputs[Y_SCALE_IDX].data().to_vec();
@@ -3446,7 +3694,9 @@ impl Operator for Tile {
                     src_off += (d % dim) * in_strides[i];
                 }
             }
-            *o = xd[src_off];
+            *o = *xd
+                .get(src_off)
+                .ok_or(DnnError::ShapeMismatch("Tile: source index out of range"))?;
         }
         Ok(())
     }
@@ -3475,7 +3725,9 @@ impl Operator for Expand {
                 rem /= out_shape[i];
                 off += d * strides[i];
             }
-            *o = xd[off];
+            *o = *xd
+                .get(off)
+                .ok_or(DnnError::ShapeMismatch("Expand: source index out of range"))?;
         }
         Ok(())
     }
@@ -3514,6 +3766,12 @@ impl Operator for ConstantOfShape {
     }
 }
 
+/// Read the single element of a scalar operand tensor, rejecting empty
+/// tensors instead of indexing out of bounds.
+pub(crate) fn scalar_operand(t: &Tensor, what: &'static str) -> Result<f32> {
+    t.data().first().copied().ok_or(DnnError::ValueError(what))
+}
+
 /// `Range`: 1-D tensor of evenly spaced values from runtime scalar inputs
 /// `start`, `limit`, `delta`.
 pub struct Range;
@@ -3526,9 +3784,12 @@ impl Operator for Range {
         Err(DnnError::Infer("Range bounds resolved at run time"))
     }
     fn run(&self, inputs: &[&Tensor], outputs: &mut [Tensor]) -> Result<()> {
-        let start = inputs[0].data()[0];
-        let limit = inputs[1].data()[0];
-        let delta = inputs[2].data()[0];
+        if inputs.len() < 3 {
+            return Err(DnnError::Graph("Range needs start/limit/delta"));
+        }
+        let start = scalar_operand(inputs[0], "Range: empty start")?;
+        let limit = scalar_operand(inputs[1], "Range: empty limit")?;
+        let delta = scalar_operand(inputs[2], "Range: empty delta")?;
         if delta == 0.0 {
             return Err(DnnError::ValueError("Range: delta must be non-zero"));
         }
@@ -3594,6 +3855,11 @@ impl Operator for ScatterElements {
         let indices = inputs[1];
         let updates = inputs[2];
         let rank = data.rank();
+        if indices.rank() != rank || updates.rank() != rank {
+            return Err(DnnError::ShapeMismatch(
+                "ScatterElements: indices/updates rank must match data rank",
+            ));
+        }
         let axis_raw = if self.axis < 0 {
             self.axis + rank as i64
         } else {
@@ -3608,7 +3874,7 @@ impl Operator for ScatterElements {
                 "ScatterElements: indices/updates shapes differ",
             ));
         }
-        outputs[0].data_mut().copy_from_slice(data.data());
+        copy_passthrough(data, &mut outputs[0])?;
         let idx_shape = indices.shape().to_vec();
         let dim_axis = data.shape()[axis] as i64;
         let out_strides = outputs[0].strides().to_vec();
@@ -3658,6 +3924,43 @@ impl Operator for ScatterElements {
             };
         }
         Ok(())
+    }
+}
+
+/// The number of inputs an operator kernel requires before it is safe to run.
+///
+/// Keyed by [`Operator::op_type`] (the canonical ONNX name), the counts are
+/// the *mandatory* inputs from the ONNX spec, matching what each kernel here
+/// indexes unconditionally. Optional trailing inputs (bias, `axes`, `steps`,
+/// `initial_h`, …) are excluded because kernels probe those with
+/// `inputs.get(..)`.
+///
+/// The graph executor checks this before shape inference and before dispatch,
+/// so a malformed model with too few inputs fails with a [`DnnError`] instead
+/// of panicking on an out-of-bounds slice index.
+pub(crate) fn min_inputs(op_type: &str) -> usize {
+    match op_type {
+        // Two data inputs.
+        "Add" | "Sub" | "Mul" | "Div" | "Min" | "Max" | "Pow" | "PRelu" | "MatMul"
+        | "MatMulInteger" | "Gemm" | "Conv" | "ConvTranspose" | "Gather" | "Reshape" | "Tile"
+        | "Expand" | "QuantizeLinear" | "DequantizeLinear" | "LayerNormalization"
+        | "NonMaxSuppression" => 2,
+        // Three data inputs.
+        "Slice"
+        | "Range"
+        | "ScatterElements"
+        | "InstanceNormalization"
+        | "GroupNormalization"
+        | "RNN"
+        | "GRU"
+        | "LSTM" => 3,
+        // Fully-parameterized normalization / quantized convolution.
+        "BatchNormalization" => 5,
+        "QLinearConv" => 8,
+        // Everything else (unary/activation/reduction/shape ops, control flow)
+        // needs its first input only. Control-flow kernels validate their own
+        // optional inputs.
+        _ => 1,
     }
 }
 
@@ -3767,6 +4070,18 @@ pub fn build(op_type: &str, attrs: &[Attribute]) -> Result<alloc::boxed::Box<dyn
 // Squeeze / Unsqueeze / Flatten
 // ---------------------------------------------------------------------------
 
+/// Copy `src` into `dst` for shape-only (view) operators, rejecting a size
+/// mismatch instead of panicking inside `copy_from_slice`.
+fn copy_passthrough(src: &Tensor, dst: &mut Tensor) -> Result<()> {
+    if dst.numel() != src.numel() {
+        return Err(DnnError::ShapeMismatch(
+            "output element count differs from input",
+        ));
+    }
+    dst.data_mut().copy_from_slice(src.data());
+    Ok(())
+}
+
 /// `Squeeze`: remove size-1 dimensions listed by the axes input/attribute
 /// (all size-1 dims when no axes are given).
 pub struct Squeeze {
@@ -3807,8 +4122,7 @@ impl Operator for Squeeze {
         Ok(vec![out])
     }
     fn run(&self, inputs: &[&Tensor], outputs: &mut [Tensor]) -> Result<()> {
-        outputs[0].data_mut().copy_from_slice(inputs[0].data());
-        Ok(())
+        copy_passthrough(inputs[0], &mut outputs[0])
     }
 }
 
@@ -3860,13 +4174,21 @@ impl Operator for Unsqueeze {
         };
         let out_rank = x.len() + n_new;
         let axes = self.resolve_axes(axes_input.as_deref(), out_rank)?;
+        // `resolve_axes` returns sorted axes; duplicates would leave one of the
+        // reserved slots unfilled and read past the input shape below.
+        if axes.windows(2).any(|w| w[0] == w[1]) {
+            return Err(DnnError::ShapeMismatch("Unsqueeze: duplicate axis"));
+        }
         let mut out = Vec::with_capacity(out_rank);
         let mut xi = 0usize;
         for d in 0..out_rank {
             if axes.contains(&d) {
                 out.push(1);
             } else {
-                out.push(x[xi]);
+                out.push(
+                    *x.get(xi)
+                        .ok_or(DnnError::ShapeMismatch("Unsqueeze: axes exceed rank"))?,
+                );
                 xi += 1;
             }
         }
@@ -3874,8 +4196,7 @@ impl Operator for Unsqueeze {
         Ok(vec![out])
     }
     fn run(&self, inputs: &[&Tensor], outputs: &mut [Tensor]) -> Result<()> {
-        outputs[0].data_mut().copy_from_slice(inputs[0].data());
-        Ok(())
+        copy_passthrough(inputs[0], &mut outputs[0])
     }
 }
 
@@ -3917,8 +4238,7 @@ impl Operator for Flatten {
         Ok(vec![vec![first, second]])
     }
     fn run(&self, inputs: &[&Tensor], outputs: &mut [Tensor]) -> Result<()> {
-        outputs[0].data_mut().copy_from_slice(inputs[0].data());
-        Ok(())
+        copy_passthrough(inputs[0], &mut outputs[0])
     }
 }
 
@@ -4073,7 +4393,7 @@ impl Operator for Cast {
                 }
             }
             _ => {
-                outputs[0].data_mut().copy_from_slice(inputs[0].data());
+                copy_passthrough(inputs[0], &mut outputs[0])?;
             }
         }
         Ok(())
@@ -5035,5 +5355,186 @@ mod tests {
         ] {
             assert!(build(name, &[]).is_ok(), "{name} not registered");
         }
+    }
+
+    /// `starts`/`ends`/`axes`/`steps` operand tensor (ONNX stores these as
+    /// int64; the runtime keeps all storage in `f32`).
+    fn i64_tensor(data: &[f32]) -> Tensor {
+        Tensor::from_data(DataType::Int64, &[data.len()], data.to_vec()).unwrap()
+    }
+
+    fn run_slice(inputs: &[&Tensor]) -> Result<Tensor> {
+        let mut outs = [Tensor::new(DataType::Float, &[0])];
+        Slice.run(inputs, &mut outs)?;
+        let [out] = outs;
+        Ok(out)
+    }
+
+    #[test]
+    fn slice_offset_start_copies_the_selected_window() {
+        // A non-zero `start` must not shift the *output* indices (regression:
+        // the old kernel indexed the output with source coordinates).
+        let x = f32_tensor(&[5], vec![0.0, 1.0, 2.0, 3.0, 4.0]);
+        let out = run_slice(&[&x, &i64_tensor(&[1.0]), &i64_tensor(&[4.0])]).unwrap();
+        assert_eq!(out.shape(), &[3]);
+        assert_eq!(out.data(), &[1.0, 2.0, 3.0]);
+    }
+
+    #[test]
+    fn slice_negative_bounds_and_step_two() {
+        let x = f32_tensor(&[6], vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0]);
+        // x[-4:-1] == [2, 3, 4]
+        let out = run_slice(&[&x, &i64_tensor(&[-4.0]), &i64_tensor(&[-1.0])]).unwrap();
+        assert_eq!(out.data(), &[2.0, 3.0, 4.0]);
+
+        // x[0:5:2] == [0, 2, 4]
+        let out = run_slice(&[
+            &x,
+            &i64_tensor(&[0.0]),
+            &i64_tensor(&[5.0]),
+            &i64_tensor(&[0.0]),
+            &i64_tensor(&[2.0]),
+        ])
+        .unwrap();
+        assert_eq!(out.data(), &[0.0, 2.0, 4.0]);
+    }
+
+    #[test]
+    fn slice_negative_step_reverses() {
+        // x[4:1:-1] == [4, 3, 2]; the old kernel walked *up* from `start` and
+        // read out of bounds.
+        let x = f32_tensor(&[5], vec![0.0, 1.0, 2.0, 3.0, 4.0]);
+        let out = run_slice(&[
+            &x,
+            &i64_tensor(&[4.0]),
+            &i64_tensor(&[1.0]),
+            &i64_tensor(&[0.0]),
+            &i64_tensor(&[-1.0]),
+        ])
+        .unwrap();
+        assert_eq!(out.shape(), &[3]);
+        assert_eq!(out.data(), &[4.0, 3.0, 2.0]);
+
+        // A full reverse uses `end = -(dim + 1)`-style saturation.
+        let out = run_slice(&[
+            &x,
+            &i64_tensor(&[-1.0]),
+            &i64_tensor(&[-6.0]),
+            &i64_tensor(&[0.0]),
+            &i64_tensor(&[-1.0]),
+        ])
+        .unwrap();
+        assert_eq!(out.data(), &[4.0, 3.0, 2.0, 1.0, 0.0]);
+    }
+
+    #[test]
+    fn slice_single_axis_of_a_matrix_keeps_other_axes() {
+        // 2x3 matrix, take column 1..3 -> 2x2.
+        let x = f32_tensor(&[2, 3], vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
+        let out = run_slice(&[
+            &x,
+            &i64_tensor(&[1.0]),
+            &i64_tensor(&[3.0]),
+            &i64_tensor(&[1.0]),
+        ])
+        .unwrap();
+        assert_eq!(out.shape(), &[2, 2]);
+        assert_eq!(out.data(), &[2.0, 3.0, 5.0, 6.0]);
+
+        // Negative axis indexes from the end and is equivalent.
+        let same = run_slice(&[
+            &x,
+            &i64_tensor(&[1.0]),
+            &i64_tensor(&[3.0]),
+            &i64_tensor(&[-1.0]),
+        ])
+        .unwrap();
+        assert_eq!(same, out);
+    }
+
+    #[test]
+    fn slice_rejects_malformed_operands_without_panicking() {
+        let x = f32_tensor(&[4], vec![1.0, 2.0, 3.0, 4.0]);
+        let one = i64_tensor(&[0.0]);
+
+        // Missing `starts`/`ends`.
+        assert!(Slice
+            .run(&[&x], &mut [Tensor::new(DataType::Float, &[0])])
+            .is_err());
+        assert!(Slice
+            .run(&[&x, &one], &mut [Tensor::new(DataType::Float, &[0])])
+            .is_err());
+        // Mismatched operand lengths.
+        assert!(run_slice(&[&x, &i64_tensor(&[0.0, 0.0]), &one]).is_err());
+        assert!(run_slice(&[&x, &one, &one, &i64_tensor(&[0.0, 1.0])]).is_err());
+        // More starts than the input has axes.
+        assert!(run_slice(&[&x, &i64_tensor(&[0.0, 0.0]), &i64_tensor(&[1.0, 1.0])]).is_err());
+        // Zero step, out-of-range axis, duplicate axis.
+        assert!(run_slice(&[&x, &one, &one, &one, &i64_tensor(&[0.0])]).is_err());
+        assert!(run_slice(&[&x, &one, &one, &i64_tensor(&[7.0])]).is_err());
+        assert!(run_slice(&[
+            &x,
+            &i64_tensor(&[0.0, 0.0]),
+            &i64_tensor(&[1.0, 1.0]),
+            &i64_tensor(&[0.0, 0.0])
+        ])
+        .is_err());
+        // Saturating operands (±inf / NaN / huge) clamp instead of overflowing.
+        let wild = i64_tensor(&[f32::NEG_INFINITY]);
+        let huge = i64_tensor(&[f32::INFINITY]);
+        let out = run_slice(&[&x, &wild, &huge]).unwrap();
+        assert_eq!(out.data(), x.data());
+        let nan = i64_tensor(&[f32::NAN]);
+        assert!(run_slice(&[&x, &nan, &nan, &nan, &nan]).is_err());
+    }
+
+    #[test]
+    fn slice_of_empty_axis_yields_an_empty_output() {
+        let x = f32_tensor(&[0, 2], vec![]);
+        let out = run_slice(&[&x, &i64_tensor(&[0.0]), &i64_tensor(&[3.0])]).unwrap();
+        assert_eq!(out.shape(), &[0, 2]);
+        assert!(out.data().is_empty());
+    }
+
+    #[test]
+    fn min_inputs_matches_mandatory_onnx_arity() {
+        assert_eq!(min_inputs("Slice"), 3);
+        assert_eq!(min_inputs("Reshape"), 2);
+        assert_eq!(min_inputs("BatchNormalization"), 5);
+        assert_eq!(min_inputs("QLinearConv"), 8);
+        // Ops whose extra inputs are optional keep a minimum of one.
+        assert_eq!(min_inputs("Relu"), 1);
+        assert_eq!(min_inputs("Resize"), 1);
+        assert_eq!(min_inputs("Squeeze"), 1);
+        assert_eq!(min_inputs("Concat"), 1);
+        assert_eq!(min_inputs("Unknown"), 1);
+    }
+
+    #[test]
+    fn batch_norm_rejects_short_parameter_vectors() {
+        let x = f32_tensor(&[1, 2, 1, 1], vec![1.0, 2.0]);
+        let one = f32_tensor(&[1], vec![1.0]);
+        let mut outs = [Tensor::new(DataType::Float, &[1, 2, 1, 1])];
+        // scale/B/mean/var must cover all 2 channels.
+        assert!(BatchNorm::new(&[])
+            .run(&[&x, &one, &one, &one, &one], &mut outs)
+            .is_err());
+        // A rank-1 input has no channel axis.
+        let flat = f32_tensor(&[2], vec![1.0, 2.0]);
+        assert!(BatchNorm::new(&[])
+            .run(&[&flat, &one, &one, &one, &one], &mut outs)
+            .is_err());
+    }
+
+    #[test]
+    fn scalar_operand_rejects_empty_tensors() {
+        let empty = Tensor::new(DataType::Float, &[0]);
+        assert!(scalar_operand(&empty, "empty").is_err());
+        assert!(Range
+            .run(
+                &[&empty, &empty, &empty],
+                &mut [Tensor::new(DataType::Float, &[0])]
+            )
+            .is_err());
     }
 }
