@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-08-26
+
+Initial release of all five published crates (`tpt-cv-core`, `tpt-cv-filter`,
+`tpt-cv-feature`, `tpt-cv-geo`, `tpt-cv-dnn`) to crates.io. See
+[`publish.md`](publish.md) for per-crate publish status.
+
 ### Added
 - **Phase 8 — ONNX opset expansion (3-D conv, recurrency, control flow,
   integer quantization).** `tpt-cv-dnn` now supports:
@@ -133,6 +139,5 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   starter-template + migration updates.
 
 ### Pending (external / blocked)
-- crates.io publish of the five crates, `v1.0.0` tag, and GitHub Pages demos
-  require TPT Solutions credentials / live-browser verification.
+- `v1.0.0` tag and GitHub Pages demos require live-browser verification.
 

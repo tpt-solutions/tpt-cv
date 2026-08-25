@@ -5,9 +5,14 @@ All notable changes to `tpt-cv-feature` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.1.0]
+## [0.1.0] - 2026-08-26
 
 ### Added
+- `agile`: AGILE (Angle-Gradient Integrated Local Edge-response) corner
+  detector (`agile_corners`, `agile_corners_with_scores`) — a gradient-
+  magnitude + local-angle-divergence corner test over a 5x5 Sobel window,
+  distinct from FAST's ring-intensity comparison, with threshold + optional
+  3x3 non-maximum suppression.
 - `optical_flow`: pyramidal (coarse-to-fine) Lucas–Kanade tracking via
   `track_points_pyramidal`. Pyramid levels are built with a 3×3 binomial
   low-pass before 2× decimation to prevent aliasing, tracking starts at the

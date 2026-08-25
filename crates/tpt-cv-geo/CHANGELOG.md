@@ -5,7 +5,13 @@ All notable changes to `tpt-cv-geo` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.1.0]
+## [0.1.0] - 2026-08-26
+
+### Changed
+- `warp::warp_perspective_roi` now performs real ROI-restricted sampling:
+  bilinear neighbor lookups are clamped to the ROI and destination points
+  mapping outside it are zero-filled (previously delegated to the full-image
+  warp, ignoring the ROI).
 
 ### Added
 - `homography`: normalized Direct Linear Transform estimation

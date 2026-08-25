@@ -5,7 +5,29 @@ All notable changes to `tpt-cv-dnn` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.1.0]
+## [0.1.0] - 2026-08-26
+
+### Added
+- `ops`: 3-D convolution — `Conv` accepts rank-5 NCDHW inputs with 3-D
+  kernels/strides/pads/dilations and groups; the GPU backend falls back to
+  CPU for rank-5 tensors.
+- `ops_recurrent`: `RNN`, `GRU`, and `LSTM` over `[seq, batch, ...]` with
+  forward/reverse/bidirectional traversal, LSTM peepholes + `input_forget`,
+  and GRU `linear_before_reset` (exporter-standard `[D, 6H]` bias layout).
+- `ops_control`: `If`, `Loop`, and `Scan` control flow, compiling nested
+  sub-graphs at build time and executing them via a dynamic-output path in
+  the graph executor; `Loop` trip counts are capped for malformed-model
+  safety. The ONNX attribute parser now decodes nested graph attributes
+  (`g`/`graphs`) needed by these operators.
+- `ops`: `MatMulInteger` (scalar/per-row/per-column zero points), per-axis
+  (channel-wise) scales/zero points for `QuantizeLinear`/`DequantizeLinear`,
+  and grouped `QLinearConv` with per-axis output scales.
+
+### Fixed
+- `backend::wgpu_real::WgpuBackend` cache locks now use poison-tolerant
+  `unwrap_or_else(|e| e.into_inner())` instead of `.unwrap()`/`.expect()`,
+  and `dispatch_cached` returns `Result` propagated through `run_node`, so a
+  prior GPU dispatch panic can no longer poison-panic subsequent runs.
 
 ### Added
 - `attention`: transformer attention primitives — `scaled_dot_product_attention`
