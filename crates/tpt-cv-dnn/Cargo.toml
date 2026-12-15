@@ -23,7 +23,7 @@ libm = { version = "0.2", default-features = false }
 
 # Optional GPU compute backend (enabled by the `real-gpu` feature). Taken from the public
 # tpt-matrix repository; switch to a crates.io version once tpt-matrix is published.
-tpt-matrix = { git = "https://github.com/tpt-solutions/tpt-matrix", branch = "master", package = "tpt-matrix", optional = true }
+tpt-matrix = { git = "https://github.com/tpt-solutions/tpt-matrix", branch = "master", package = "tpt-matrix", version = "0.1", optional = true }
 
 [features]
 default = ["std", "alloc", "cpu"]
