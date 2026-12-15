@@ -28,7 +28,8 @@ impl TptMatrixBackend {
     pub fn try_new() -> Result<Self> {
         Ok(Self {
             inner: crate::backend::CpuBackend::new(),
-            adapter: "cpu-fallback (link `tpt-matrix` + enable `real-gpu` for a device)".to_string(),
+            adapter: "cpu-fallback (link `tpt-matrix` + enable `real-gpu` for a device)"
+                .to_string(),
         })
     }
 

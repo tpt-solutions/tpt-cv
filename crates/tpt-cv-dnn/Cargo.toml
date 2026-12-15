@@ -21,9 +21,9 @@ tpt-cv-core = { path = "../tpt-cv-core", version = "0.1.0", default-features = f
 # on bare-metal targets where `std`'s libm-backed float methods are absent.
 libm = { version = "0.2", default-features = false }
 
-# Optional GPU compute backend (enabled by the `real-gpu` feature). Test-branch dependency on the
-# local tpt-matrix checkout; switch to a git or crates.io dependency once tpt-matrix is published.
-tpt-matrix = { path = "D:/Programming/1PRODUCTION/Open Source/tpt-matrix/crates/tpt-matrix", optional = true }
+# Optional GPU compute backend (enabled by the `real-gpu` feature). Taken from the public
+# tpt-matrix repository; switch to a crates.io version once tpt-matrix is published.
+tpt-matrix = { git = "https://github.com/tpt-solutions/tpt-matrix", branch = "master", package = "tpt-matrix", optional = true }
 
 [features]
 default = ["std", "alloc", "cpu"]

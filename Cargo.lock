@@ -404,6 +404,7 @@ dependencies = [
 [[package]]
 name = "tpt-matrix"
 version = "0.1.0"
+source = "git+https://github.com/tpt-solutions/tpt-matrix?branch=master#9f929ea5ffbe427b9eaaf16f909df04a8a75349f"
 dependencies = [
  "tpt-matrix-compute",
  "tpt-matrix-core",
@@ -413,6 +414,7 @@ dependencies = [
 [[package]]
 name = "tpt-matrix-compute"
 version = "0.1.0"
+source = "git+https://github.com/tpt-solutions/tpt-matrix?branch=master#9f929ea5ffbe427b9eaaf16f909df04a8a75349f"
 dependencies = [
  "tpt-matrix-core",
  "tpt-matrix-device",
@@ -421,10 +423,12 @@ dependencies = [
 [[package]]
 name = "tpt-matrix-core"
 version = "0.1.0"
+source = "git+https://github.com/tpt-solutions/tpt-matrix?branch=master#9f929ea5ffbe427b9eaaf16f909df04a8a75349f"
 
 [[package]]
 name = "tpt-matrix-device"
 version = "0.1.0"
+source = "git+https://github.com/tpt-solutions/tpt-matrix?branch=master#9f929ea5ffbe427b9eaaf16f909df04a8a75349f"
 dependencies = [
  "tpt-matrix-core",
 ]
