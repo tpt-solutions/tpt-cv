@@ -25,8 +25,8 @@ mod gpu {
     use std::time::Duration;
 
     use tpt_matrix::{
-        submit, BindingKind, CommandPool, ComputePipeline, DescriptorSet, Device, Fence, Instance,
-        Resource, ShaderModule, StorageBuffer,
+        submit, Barrier, BindingKind, CommandPool, ComputePipeline, DescriptorSet, Device, Fence,
+        Instance, Resource, ShaderModule, StorageBuffer,
     };
 
     /// How long one kernel may run before the call fails.
@@ -81,7 +81,10 @@ mod gpu {
 
         /// A storage buffer of at least `len` floats. Buffers are at least 16 bytes, as before.
         fn buffer(&self, len: usize) -> Result<StorageBuffer> {
-            let bytes = len.checked_mul(4).expect("tensor byte size overflow").max(16);
+            let bytes = len
+                .checked_mul(4)
+                .expect("tensor byte size overflow")
+                .max(16);
             StorageBuffer::new(&self.device, bytes as u64).map_err(device_error)
         }
 
@@ -94,28 +97,34 @@ mod gpu {
             Ok(buf)
         }
 
-        /// Copies `len` floats back from the GPU.
-        fn readback(&self, buf: &StorageBuffer, len: usize) -> Result<Vec<f32>> {
-            let mut out = vec![0f32; len];
-            buf.read_f32(&mut out).map_err(device_error)?;
-            Ok(out)
-        }
-
-        /// Runs the kernel `name` once with one storage buffer per binding, waits for it, and
-        /// returns. The pipeline is built from `spirv` the first time it is needed.
-        fn dispatch(
+        /// Runs the kernel `name` once, copies `out` into a host-cached readback buffer, waits,
+        /// and returns the first `len` floats. The pipeline is built from `spirv` the first time
+        /// it is needed.
+        ///
+        /// Reading the output directly would be slow: device-local memory on discrete GPUs is
+        /// write-combined, so CPU reads from it run at tens of MB/s.
+        fn dispatch_read(
             &self,
             name: &'static str,
             spirv: &[u8],
             buffers: &[&StorageBuffer],
             workgroups: u32,
-        ) -> Result<()> {
+            out: &StorageBuffer,
+            len: usize,
+        ) -> Result<Vec<f32>> {
+            if len == 0 {
+                return Ok(Vec::new());
+            }
+            let bytes = (len * 4) as u64;
+            let readback =
+                StorageBuffer::new_readback(&self.device, bytes.max(16)).map_err(device_error)?;
+
             let mut cache = self.pipelines.lock().unwrap_or_else(|e| e.into_inner());
             if !cache.contains_key(name) {
                 let shader = ShaderModule::from_spirv(&self.device, spirv).map_err(device_error)?;
                 let kinds = vec![BindingKind::StorageBuffer; buffers.len()];
-                let pipeline =
-                    ComputePipeline::new(&self.device, &shader, "main", &kinds).map_err(device_error)?;
+                let pipeline = ComputePipeline::new(&self.device, &shader, "main", &kinds)
+                    .map_err(device_error)?;
                 cache.insert(name, pipeline);
             }
             let pipeline = cache
@@ -131,12 +140,19 @@ mod gpu {
                 r.bind_pipeline(pipeline);
                 r.bind_descriptor_set(pipeline, &set)?;
                 r.dispatch(workgroups, 1, 1);
+                r.barrier(Barrier::ComputeToTransfer);
+                r.copy_buffer(out, &readback, bytes)?;
+                r.barrier(Barrier::TransferToHost);
                 Ok(())
             })
             .map_err(device_error)?;
             let fence = Fence::new(&self.device).map_err(device_error)?;
             submit(std::slice::from_mut(&mut cb), &fence).map_err(device_error)?;
-            fence.wait(TIMEOUT).map_err(device_error)
+            fence.wait(TIMEOUT).map_err(device_error)?;
+
+            let mut result = vec![0f32; len];
+            readback.read_f32(&mut result).map_err(device_error)?;
+            Ok(result)
         }
 
         /// Run a single node, choosing GPU or CPU.
@@ -166,13 +182,14 @@ mod gpu {
                     let xb = self.upload(ins[0].data())?;
                     let yb = self.buffer(outs[0].numel())?;
                     let pb = self.upload(&params)?;
-                    self.dispatch(
+                    let out = self.dispatch_read(
                         "elem",
                         ELEM_SPV,
                         &[&xb, &yb, &pb],
                         ins[0].numel().div_ceil(64) as u32,
+                        &yb,
+                        outs[0].numel(),
                     )?;
-                    let out = self.readback(&yb, outs[0].numel())?;
                     outs[0].data_mut().copy_from_slice(&out);
                     Ok(())
                 }
@@ -195,13 +212,14 @@ mod gpu {
                     let xb = self.upload(ins[0].data())?;
                     let yb = self.buffer(outs[0].numel())?;
                     let pb = self.upload(&params)?;
-                    self.dispatch(
+                    let out = self.dispatch_read(
                         "pool",
                         POOL_SPV,
                         &[&xb, &yb, &pb],
                         outs[0].numel().div_ceil(64) as u32,
+                        &yb,
+                        outs[0].numel(),
                     )?;
-                    let out = self.readback(&yb, outs[0].numel())?;
                     outs[0].data_mut().copy_from_slice(&out);
                     Ok(())
                 }
@@ -217,13 +235,14 @@ mod gpu {
                     let bb = self.upload(ins[2].data())?;
                     let mb = self.upload(ins[3].data())?;
                     let vb = self.upload(ins[4].data())?;
-                    self.dispatch(
+                    let out = self.dispatch_read(
                         "bn",
                         BN_SPV,
                         &[&xb, &yb, &pb, &sb, &bb, &mb, &vb],
                         outs[0].numel().div_ceil(64) as u32,
+                        &yb,
+                        outs[0].numel(),
                     )?;
-                    let out = self.readback(&yb, outs[0].numel())?;
                     outs[0].data_mut().copy_from_slice(&out);
                     Ok(())
                 }
@@ -244,13 +263,14 @@ mod gpu {
                     let xb = self.upload(ins[0].data())?;
                     let yb = self.buffer(outs[0].numel())?;
                     let pb = self.upload(&params)?;
-                    self.dispatch(
+                    let out = self.dispatch_read(
                         "softmax",
                         SOFTMAX_SPV,
                         &[&xb, &yb, &pb],
                         groups.div_ceil(64) as u32,
+                        &yb,
+                        outs[0].numel(),
                     )?;
-                    let out = self.readback(&yb, outs[0].numel())?;
                     outs[0].data_mut().copy_from_slice(&out);
                     Ok(())
                 }
@@ -290,13 +310,14 @@ mod gpu {
                     let bb = self.upload(&bias_data)?;
                     let yb = self.buffer(outs[0].numel())?;
                     let pb = self.upload(&params)?;
-                    self.dispatch(
+                    let out = self.dispatch_read(
                         "conv",
                         CONV_SPV,
                         &[&xb, &wb, &bb, &yb, &pb],
                         outs[0].numel().div_ceil(64) as u32,
+                        &yb,
+                        outs[0].numel(),
                     )?;
-                    let out = self.readback(&yb, outs[0].numel())?;
                     outs[0].data_mut().copy_from_slice(&out);
                     Ok(())
                 }
@@ -307,13 +328,14 @@ mod gpu {
                     let bb = self.upload(ins[1].data())?;
                     let yb = self.buffer(outs[0].numel())?;
                     let pb = self.upload(&params)?;
-                    self.dispatch(
+                    let out = self.dispatch_read(
                         "matmul",
                         MATMUL_SPV,
                         &[&ab, &bb, &yb, &pb],
                         ((batch * m * n).div_ceil(64)) as u32,
+                        &yb,
+                        outs[0].numel(),
                     )?;
-                    let out = self.readback(&yb, outs[0].numel())?;
                     outs[0].data_mut().copy_from_slice(&out);
                     Ok(())
                 }
