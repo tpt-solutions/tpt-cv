@@ -33,3 +33,5 @@ wildcards = "deny"
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
+# tpt-matrix backs the optional real-gpu feature of tpt-cv-dnn.
+allow-git = ["https://github.com/tpt-solutions/tpt-matrix"]
