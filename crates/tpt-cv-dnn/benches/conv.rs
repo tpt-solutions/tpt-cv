@@ -59,13 +59,51 @@ fn main() {
     #[cfg(feature = "gpu")]
     {
         // CPU-vs-GPU comparison through the session/backend harness.
+        let (adapter, first_ms, steady_ms) = gpu_timings(&x, &w, conv.clone());
         let report =
             tpt_cv_dnn::benchmark::compare_backends_conv(&x, &w, conv).expect("gpu compare");
         println!(
-            "conv (GPU {}): {:.2} ms / call  max|CPU-GPU| = {:.2e}",
-            report.adapter, report.gpu_ms, report.max_diff
+            "conv (GPU {adapter}): first call {first_ms:.2} ms, steady median {steady_ms:.2} ms / call  max|CPU-GPU| = {:.2e}",
+            report.max_diff
         );
     }
+}
+
+/// Times one conv graph on a fresh GPU backend. Returns the adapter name, the first call (which
+/// includes pipeline setup) and the median of the following calls, in milliseconds.
+#[cfg(feature = "gpu")]
+fn gpu_timings(x: &Tensor, w: &Tensor, conv: Conv) -> (String, f64, f64) {
+    use tpt_cv_dnn::backend::Backend;
+    use tpt_cv_dnn::graph::{Graph, GraphNode};
+    use tpt_cv_dnn::TptMatrixBackend;
+
+    const CALLS: usize = 12;
+    let graph = Graph {
+        nodes: vec![GraphNode {
+            op: Box::new(conv),
+            inputs: vec!["X".into(), "W".into()],
+            outputs: vec!["Y".into()],
+        }],
+        inputs: vec!["X".into()],
+        outputs: vec!["Y".into()],
+        initializers: Default::default(),
+    };
+    let gpu = TptMatrixBackend::try_new().expect("gpu backend");
+    let inputs = [("X".to_string(), x.clone()), ("W".to_string(), w.clone())];
+    let mut times = Vec::with_capacity(CALLS);
+    for _ in 0..CALLS {
+        let t = std::time::Instant::now();
+        black_box(gpu.execute(&graph, &inputs).expect("gpu conv"));
+        times.push(t.elapsed().as_secs_f64() * 1000.0);
+    }
+    let first = times[0];
+    let mut steady = times[2..].to_vec();
+    steady.sort_by(|a, b| a.partial_cmp(b).expect("finite timings"));
+    (
+        gpu.adapter_name().to_string(),
+        first,
+        steady[steady.len() / 2],
+    )
 }
 
 /// Tiny deterministic PRNG so the bench needs no external crate.
