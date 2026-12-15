@@ -3,7 +3,7 @@
 //! Backend comparison harness (CPU vs GPU), available with the `gpu` feature.
 
 #[cfg(feature = "gpu")]
-use crate::backend::{Backend, CpuBackend, WgpuBackend};
+use crate::backend::{Backend, CpuBackend, TptMatrixBackend};
 #[cfg(feature = "gpu")]
 use crate::graph::{Graph, GraphNode};
 #[cfg(feature = "gpu")]
@@ -46,7 +46,7 @@ pub fn compare_backends_conv(
         &[("X".to_string(), x.clone()), ("W".to_string(), w.clone())],
     )?;
 
-    let gpu = WgpuBackend::try_new()?;
+    let gpu = TptMatrixBackend::try_new()?;
     let t0 = Instant::now();
     let gpu_out = gpu.execute(
         &graph,

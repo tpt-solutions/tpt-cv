@@ -1,0 +1,24 @@
+#version 450
+// Batched matrix multiply: y[bi] = a[bi] (m x k) * b[bi] (k x n).
+// params: m, k, n, batch.
+layout(local_size_x = 64) in;
+layout(std430, binding = 0) readonly buffer A { float a[]; };
+layout(std430, binding = 1) readonly buffer B { float b[]; };
+layout(std430, binding = 2) buffer Output { float y[]; };
+layout(std430, binding = 3) readonly buffer Params { float P[]; };
+
+void main() {
+    uint idx = gl_GlobalInvocationID.x;
+    uint m = uint(P[0]); uint k = uint(P[1]); uint n = uint(P[2]); uint batch = uint(P[3]);
+    if (idx >= batch * m * n) { return; }
+    uint row = (idx / n) % m;
+    uint col = idx % n;
+    uint bi = idx / (m * n);
+    float acc = 0.0;
+    for (uint p = 0u; p < k; p++) {
+        float av = a[bi * m * k + row * k + p];
+        float bv = b[bi * k * n + p * n + col];
+        acc = acc + av * bv;
+    }
+    y[idx] = acc;
+}

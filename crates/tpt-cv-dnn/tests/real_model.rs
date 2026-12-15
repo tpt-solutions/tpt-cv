@@ -53,7 +53,7 @@ fn real_model_matches_reference() {
 #[cfg(feature = "real-gpu")]
 #[test]
 fn real_model_gpu_matches_cpu_and_reference() {
-    use tpt_cv_dnn::backend::{Backend, CpuBackend, WgpuBackend};
+    use tpt_cv_dnn::backend::{Backend, CpuBackend, TptMatrixBackend};
 
     let session = load_session();
     let graph = session.graph();
@@ -63,7 +63,7 @@ fn real_model_gpu_matches_cpu_and_reference() {
     let cpu_out = CpuBackend::new()
         .execute(graph, &[(input_name.clone(), input.clone())])
         .expect("cpu run");
-    let gpu = WgpuBackend::try_new().expect("GPU adapter must be available");
+    let gpu = TptMatrixBackend::try_new().expect("GPU adapter must be available");
     eprintln!("gpu adapter: {}", gpu.adapter_name());
     let gpu_out = gpu.execute(graph, &[(input_name, input)]).expect("gpu run");
 

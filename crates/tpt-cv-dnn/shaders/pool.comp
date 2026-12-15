@@ -1,0 +1,31 @@
+#version 450
+// Max (mode 0) and average (mode 1) pooling over NCHW input.
+// params: n, c, h, w, kh, kw, stride, pad, mode, oh, ow.
+layout(local_size_x = 64) in;
+layout(std430, binding = 0) readonly buffer Input { float x[]; };
+layout(std430, binding = 1) buffer Output { float y[]; };
+layout(std430, binding = 2) readonly buffer Params { float P[]; };
+
+void main() {
+    uint idx = gl_GlobalInvocationID.x;
+    uint n = uint(P[0]); uint c = uint(P[1]); uint h = uint(P[2]); uint w = uint(P[3]);
+    uint kh = uint(P[4]); uint kw = uint(P[5]); uint st = uint(P[6]); uint pad = uint(P[7]);
+    float mode = P[8];
+    uint oh = uint(P[9]); uint ow = uint(P[10]);
+    if (idx >= n * c * oh * ow) { return; }
+    uint ow_i = idx % ow; uint t1 = idx / ow;
+    uint oh_i = t1 % oh; uint t2 = t1 / oh;
+    uint ch = t2 % c; uint bn = t2 / c;
+    float acc = 0.0; float cnt = 0.0; float mx = -3.0e38;
+    for (uint ky = 0u; ky < kh; ky++) {
+        int yy = int(oh_i * st) + int(ky) - int(pad);
+        if (yy < 0 || yy >= int(h)) { continue; }
+        for (uint kx = 0u; kx < kw; kx++) {
+            int xx = int(ow_i * st) + int(kx) - int(pad);
+            if (xx < 0 || xx >= int(w)) { continue; }
+            float v = x[(bn * c + ch) * (h * w) + uint(yy) * w + uint(xx)];
+            if (mode < 0.5) { mx = max(mx, v); } else { acc = acc + v; cnt = cnt + 1.0; }
+        }
+    }
+    if (mode < 0.5) { y[idx] = mx; } else { y[idx] = (cnt > 0.0) ? acc / cnt : 0.0; }
+}

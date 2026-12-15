@@ -62,4 +62,4 @@ pub use session::Session;
 pub use tensor::{DataType, Tensor};
 
 #[cfg(feature = "gpu")]
-pub use backend::WgpuBackend;
+pub use backend::TptMatrixBackend;

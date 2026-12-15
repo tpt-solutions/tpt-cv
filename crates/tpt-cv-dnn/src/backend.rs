@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! Compute backends. The CPU backend executes the graph directly; the optional
-//! `wgpu` GPU backend (feature `gpu`) dispatches compute-shader kernels and
+//! `tpt-matrix` GPU backend (feature `gpu`) dispatches compute-shader kernels and
 //! falls back to the CPU path for unsupported operators.
 
 use crate::error::Result;
@@ -12,7 +12,7 @@ use alloc::vec::Vec;
 
 /// A device capable of executing an inference graph.
 pub trait Backend: Send + Sync {
-    /// Human-readable backend name (`"cpu"`, `"wgpu:..."`).
+    /// Human-readable backend name (`"cpu"`, `"tpt-matrix:..."`).
     fn name(&self) -> &str;
     /// Run the graph, returning the outputs in declared order.
     fn execute(&self, graph: &Graph, inputs: &[(String, Tensor)]) -> Result<Vec<Tensor>>;
@@ -44,21 +44,21 @@ impl Backend for CpuBackend {
 }
 
 #[cfg(all(feature = "gpu", not(feature = "real-gpu")))]
-mod wgpu_fallback;
+mod tpt_matrix_fallback;
 #[cfg(all(feature = "gpu", not(feature = "real-gpu")))]
-pub use wgpu_fallback::WgpuBackend;
+pub use tpt_matrix_fallback::TptMatrixBackend;
 
 #[cfg(feature = "real-gpu")]
-mod wgpu_real;
+mod tpt_matrix_real;
 #[cfg(feature = "real-gpu")]
-pub use wgpu_real::WgpuBackend;
+pub use tpt_matrix_real::TptMatrixBackend;
 
 /// Select the best available backend: a GPU adapter when the `gpu` feature is
 /// enabled and one is present, otherwise the CPU backend.
 pub fn select_backend() -> alloc::boxed::Box<dyn Backend> {
     #[cfg(feature = "gpu")]
     {
-        if let Ok(b) = WgpuBackend::try_new() {
+        if let Ok(b) = TptMatrixBackend::try_new() {
             return alloc::boxed::Box::new(b);
         }
     }

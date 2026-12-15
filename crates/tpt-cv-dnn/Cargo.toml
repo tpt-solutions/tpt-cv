@@ -21,9 +21,9 @@ tpt-cv-core = { path = "../tpt-cv-core", version = "0.1.0", default-features = f
 # on bare-metal targets where `std`'s libm-backed float methods are absent.
 libm = { version = "0.2", default-features = false }
 
-# Optional GPU compute backend (enabled by the `real-gpu` feature).
-wgpu = { version = "0.20", optional = true }
-pollster = { version = "0.3", optional = true }
+# Optional GPU compute backend (enabled by the `real-gpu` feature). Test-branch dependency on the
+# local tpt-matrix checkout; switch to a git or crates.io dependency once tpt-matrix is published.
+tpt-matrix = { path = "D:/Programming/1PRODUCTION/Open Source/tpt-matrix/crates/tpt-matrix", optional = true }
 
 [features]
 default = ["std", "alloc", "cpu"]
@@ -32,12 +32,12 @@ alloc = ["tpt-cv-core/alloc"]
 cpu = []
 # Nightly-only SIMD fast path. Scalar fallback is always compiled.
 portable-simd = ["tpt-cv-core/portable-simd"]
-# GPU compute backend. The `wgpu` implementation lives in `backend/wgpu_real.rs`
+# GPU compute backend. The tpt-matrix implementation lives in `backend/tpt_matrix_real.rs`
 # behind `real-gpu`; enabling `gpu` alone provides a CPU-backed `WgpuBackend`
 # placeholder so the backend-selection API is uniform. `real-gpu` links the
-# `wgpu` dependency and dispatches real compute-shader kernels.
+# tpt-matrix dependency and dispatches real compute-shader kernels.
 gpu = ["std"]
-real-gpu = ["gpu", "dep:wgpu", "dep:pollster"]
+real-gpu = ["gpu", "dep:tpt-matrix"]
 
 [dev-dependencies]
 

@@ -25,7 +25,7 @@ impl Session {
     }
 
     /// Load with an explicit backend (e.g. [`CpuBackend`](crate::CpuBackend),
-    /// or `WgpuBackend` when the `gpu` feature is enabled).
+    /// or `TptMatrixBackend` when the `gpu` feature is enabled).
     pub fn from_bytes_with_backend(
         bytes: &[u8],
         backend: alloc::boxed::Box<dyn Backend>,

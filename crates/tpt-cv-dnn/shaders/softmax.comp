@@ -1,0 +1,29 @@
+#version 450
+// Softmax along one axis of a tensor shaped [outer, dim, inner].
+// Each invocation handles one (outer, inner) pair: g = outer_index * inner + inner_index.
+// params: dim (size of the axis), inner (product of the dims after the axis).
+layout(local_size_x = 64) in;
+layout(std430, binding = 0) readonly buffer Input { float x[]; };
+layout(std430, binding = 1) buffer Output { float y[]; };
+layout(std430, binding = 2) readonly buffer Params { float P[]; };
+
+void main() {
+    uint g = gl_GlobalInvocationID.x;
+    uint dim = uint(P[0]); uint inner = uint(P[1]);
+    if (dim == 0u || inner == 0u) { return; }
+    // Groups that exist in the input (outer * inner). Threads past this count do nothing.
+    uint groups_total = uint(x.length()) / dim;
+    if (g >= groups_total) { return; }
+    uint outer_i = g / inner;
+    uint inner_i = g % inner;
+    uint base = outer_i * dim * inner + inner_i;
+    float mx = -3.0e38;
+    for (uint d = 0u; d < dim; d++) { mx = max(mx, x[base + d * inner]); }
+    float sum = 0.0;
+    for (uint d = 0u; d < dim; d++) {
+        float e = exp(x[base + d * inner] - mx);
+        y[base + d * inner] = e;
+        sum = sum + e;
+    }
+    for (uint d = 0u; d < dim; d++) { y[base + d * inner] = y[base + d * inner] / sum; }
+}

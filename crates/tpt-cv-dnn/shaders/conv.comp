@@ -1,0 +1,38 @@
+#version 450
+// Grouped 2D convolution over NCHW input with OIHW weights and a per-channel bias.
+// params: n, cin, hin, win, cout, kh, kw, pad, stride, cin_g, groups, oh, ow.
+layout(local_size_x = 64) in;
+layout(std430, binding = 0) readonly buffer Input { float x[]; };
+layout(std430, binding = 1) readonly buffer Weights { float w[]; };
+layout(std430, binding = 2) readonly buffer Bias { float bias[]; };
+layout(std430, binding = 3) buffer Output { float y[]; };
+layout(std430, binding = 4) readonly buffer Params { float P[]; };
+
+void main() {
+    uint idx = gl_GlobalInvocationID.x;
+    uint n = uint(P[0]); uint cin = uint(P[1]); uint hin = uint(P[2]); uint win = uint(P[3]);
+    uint cout = uint(P[4]); uint kh = uint(P[5]); uint kw = uint(P[6]); uint pad = uint(P[7]);
+    uint st = uint(P[8]); uint cin_g = uint(P[9]); uint grp = uint(P[10]);
+    uint oh = uint(P[11]); uint ow = uint(P[12]);
+    if (idx >= n * cout * oh * ow) { return; }
+    uint ow_i = idx % ow; uint t1 = idx / ow;
+    uint oh_i = t1 % oh; uint t2 = t1 / oh;
+    uint oc = t2 % cout; uint bn = t2 / cout;
+    uint g = oc / (cout / grp);
+    float acc = 0.0;
+    for (uint ic = 0u; ic < cin_g; ic++) {
+        uint xc = g * cin_g + ic;
+        for (uint ky = 0u; ky < kh; ky++) {
+            int yy = int(oh_i * st) + int(ky) - int(pad);
+            if (yy < 0 || yy >= int(hin)) { continue; }
+            for (uint kx = 0u; kx < kw; kx++) {
+                int xx = int(ow_i * st) + int(kx) - int(pad);
+                if (xx < 0 || xx >= int(win)) { continue; }
+                float xv = x[(bn * cin + xc) * (hin * win) + uint(yy) * win + uint(xx)];
+                float wv = w[(oc * cin_g + ic) * (kh * kw) + ky * kw + kx];
+                acc = acc + xv * wv;
+            }
+        }
+    }
+    y[idx] = acc + bias[oc];
+}
